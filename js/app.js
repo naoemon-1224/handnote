@@ -9,16 +9,35 @@ import * as sync from './sync.js';
 // ペンの色と太さ(太さはページ座標の単位。ページ幅=1000)
 const COLORS = [
   { value: '#222222', label: '黒' },
+  { value: '#8c8c94', label: 'グレー' },
   { value: '#1e56c8', label: '青' },
+  { value: '#1a9bd7', label: '水色' },
+  { value: '#1f8a4c', label: '緑' },
   { value: '#d0302a', label: '赤' },
+  { value: '#ee7a10', label: 'オレンジ' },
+  { value: '#7b3fb5', label: '紫' },
 ];
 const WIDTHS = [
   { value: 2, label: '細', dot: 4 },
   { value: 3.5, label: '中', dot: 7 },
   { value: 6, label: '太', dot: 11 },
 ];
+// 消しゴムの大きさ(画面上の半径 CSS px)
+const ERASER_SIZES = [
+  { value: 6, label: '小', dot: 8 },
+  { value: 14, label: '中', dot: 14 },
+  { value: 28, label: '大', dot: 22 },
+];
 const SAVE_DELAY_MS = 800;   // 最後の変更からこの時間後に自動保存
 const PNG_WIDTH = 2000;      // PNG 書き出しの幅(px)。A4 で約240dpi
+const DEFAULT_SETTINGS = {
+  tool: 'pen',
+  color: COLORS[0].value,
+  width: WIDTHS[1].value,
+  eraserMode: 'stroke',
+  eraserSize: ERASER_SIZES[1].value,
+  palette: true,
+};
 const LS_SETTINGS = 'handnote.settings';
 const LS_LAST = 'handnote.last';
 
@@ -40,14 +59,16 @@ const editor = new Editor($('canvas-wrap'), {
     $('btn-undo').disabled = !canUndo;
     $('btn-redo').disabled = !canRedo;
   },
+  onSwipe: (dir) => turnPage(dir),
+  onSwipeHint: showSwipeHint,
 });
 
-// ===== 設定(ツール・色・太さ)の保存 =====
+// ===== 設定(ツール・色・太さ・消しゴム・パレット表示)の保存 =====
 function loadSettings() {
   try {
-    return { tool: 'pen', color: COLORS[0].value, width: WIDTHS[1].value, ...JSON.parse(localStorage.getItem(LS_SETTINGS)) };
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(LS_SETTINGS)) };
   } catch {
-    return { tool: 'pen', color: COLORS[0].value, width: WIDTHS[1].value };
+    return { ...DEFAULT_SETTINGS };
   }
 }
 function saveSettings() {
@@ -160,7 +181,7 @@ async function openNote(id, startPage = 0) {
   changedSinceOpen = false;
   editor.clearHistories();
   editor.resetView();
-  $('note-title').textContent = note.title;
+  $('note-title-text').textContent = note.title;
   $('list-screen').hidden = true;
   $('editor-screen').hidden = false;
   await goToPage(Math.min(startPage, note.pages.length - 1));
@@ -182,10 +203,14 @@ async function goToPage(index) {
 }
 
 function updatePageUI() {
+  const last = pageIndex >= note.pages.length - 1;
   $('page-label').textContent = `${pageIndex + 1}/${note.pages.length}`;
   $('btn-prev').disabled = pageIndex === 0;
-  $('btn-next').disabled = pageIndex >= note.pages.length - 1;
-  $('bg-select').value = page.bg || 'blank';
+  // 最後のページでは「›」がページ追加になる
+  $('btn-next').title = last ? '後ろにページを追加' : '次のページ';
+  $('btn-next').classList.toggle('add', last);
+  $('page-dialog-title').textContent = `${pageIndex + 1} / ${note.pages.length} ページ`;
+  for (const b of $('bg-group').children) b.classList.toggle('active', b.dataset.bg === (page.bg || 'blank'));
 }
 
 // 一覧へ戻る。変更があれば1ページ目のサムネイルを作り直す
@@ -216,32 +241,77 @@ async function closeNote() {
 
 $('btn-back').addEventListener('click', closeNote);
 
+// ノート名の変更(上のバーのノート名をタップ)
 $('note-title').addEventListener('click', async () => {
   const t = prompt('ノートの名前', note.title);
   if (t && t.trim()) {
     note.title = t.trim();
-    $('note-title').textContent = note.title;
+    $('note-title-text').textContent = note.title;
+    note.updated = Date.now();
     await db.save({ note });
   }
 });
 
-// ページ操作
-$('btn-prev').addEventListener('click', () => { if (pageIndex > 0) goToPage(pageIndex - 1); });
-$('btn-next').addEventListener('click', () => { if (pageIndex < note.pages.length - 1) goToPage(pageIndex + 1); });
+// ===== ページ操作 =====
 
-$('btn-add-page').addEventListener('click', async () => {
-  await flush();
-  const p = db.newPage(note.id, page.bg); // 背景は今のページを引き継ぐ
-  note.pages.splice(pageIndex + 1, 0, p.id);
-  note.updated = Date.now();
-  await db.save({ note, pages: [p] });
-  changedSinceOpen = true;
-  goToPage(pageIndex + 1);
-});
+// 指定した位置(0始まり)に新しいページを入れて、そのページを開く
+let pageBusy = false;
+async function addPage(at) {
+  if (pageBusy) return;
+  pageBusy = true;
+  try {
+    await flush();
+    const p = db.newPage(note.id, page.bg); // 背景は今のページを引き継ぐ
+    note.pages.splice(at, 0, p.id);
+    note.updated = Date.now();
+    await db.save({ note, pages: [p] });
+    changedSinceOpen = true;
+    await goToPage(at);
+    toast(`${at + 1}ページ目に新しいページを追加しました`, 1800);
+  } finally {
+    pageBusy = false;
+  }
+}
+
+// ページ送り(dir: +1=次 / -1=前)。端のページでは新しいページを追加する
+async function turnPage(dir) {
+  if (!note || pageBusy) return;
+  const next = pageIndex + dir;
+  if (next < 0) return addPage(0);
+  if (next >= note.pages.length) return addPage(note.pages.length);
+  pageBusy = true;
+  try { await goToPage(next); } finally { pageBusy = false; }
+}
+
+// 2本指スワイプ中の案内(どちらへ・何が起きるか)
+function showSwipeHint(dir, ready) {
+  const el = $('swipe-hint');
+  if (!dir || !note) { el.hidden = true; return; }
+  const next = pageIndex + dir;
+  const adds = next < 0 || next >= note.pages.length;
+  const label = adds ? '＋ ページを追加' : (dir > 0 ? `次のページ(${next + 1})` : `前のページ(${next + 1})`);
+  el.textContent = (dir > 0 ? '' : '‹ ') + label + (dir > 0 ? ' ›' : '');
+  el.className = 'swipe-hint ' + (dir > 0 ? 'right' : 'left') + (ready ? ' ready' : '');
+  el.hidden = false;
+}
+
+$('btn-prev').addEventListener('click', () => { if (pageIndex > 0) turnPage(-1); });
+$('btn-next').addEventListener('click', () => turnPage(1));
+
+// ページメニュー(ページ番号をタップ): 背景・追加・削除
+const pageDialog = $('page-dialog');
+$('page-label').addEventListener('click', () => { updatePageUI(); pageDialog.showModal(); });
+$('page-close').addEventListener('click', () => pageDialog.close());
+for (const b of $('bg-group').children) {
+  b.addEventListener('click', () => { editor.setBackground(b.dataset.bg); updatePageUI(); });
+}
+$('btn-add-page').addEventListener('click', () => { pageDialog.close(); addPage(pageIndex + 1); });
+$('btn-add-page-before').addEventListener('click', () => { pageDialog.close(); addPage(pageIndex); });
 
 $('btn-del-page').addEventListener('click', async () => {
   if (note.pages.length <= 1) { alert('最後の1ページは削除できません。'); return; }
   if (!confirm(`${pageIndex + 1}ページ目を削除しますか?\n元に戻せません。`)) return;
+  pageDialog.close();
   clearTimeout(saveTimer);
   dirty = false;
   const id = note.pages[pageIndex];
@@ -254,7 +324,6 @@ $('btn-del-page').addEventListener('click', async () => {
   goToPage(Math.min(pageIndex, note.pages.length - 1));
 });
 
-$('bg-select').addEventListener('change', (e) => editor.setBackground(e.target.value));
 
 // 元に戻す / やり直し
 $('btn-undo').addEventListener('click', () => editor.undo());
@@ -262,13 +331,28 @@ $('btn-redo').addEventListener('click', () => editor.redo());
 
 // PC での確認用キーボードショートカット
 document.addEventListener('keydown', (e) => {
-  if ($('editor-screen').hidden || !(e.ctrlKey || e.metaKey)) return;
+  if ($('editor-screen').hidden || document.querySelector('dialog[open]')) return;
+  // 矢印キーでページ送り(外付けキーボード・PC用)
+  if (!e.ctrlKey && !e.metaKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+    e.preventDefault();
+    if (e.key === 'ArrowRight') turnPage(1); else if (pageIndex > 0) turnPage(-1);
+    return;
+  }
+  if (!(e.ctrlKey || e.metaKey)) return;
   const k = e.key.toLowerCase();
   if (k === 'z' && !e.shiftKey) { e.preventDefault(); editor.undo(); }
   else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); editor.redo(); }
 });
 
-// ===== ツールバー(ペン/消しゴム・色・太さ) =====
+// ===== 道具パレット(ペン/消しゴム・色・太さ・消しゴムの種類と大きさ) =====
+function sizeButton(dot, title, ring) {
+  const b = document.createElement('button');
+  b.className = 'width-btn' + (ring ? ' ring' : '');
+  b.title = title;
+  b.innerHTML = `<i style="width:${dot}px;height:${dot}px"></i>`;
+  return b;
+}
+
 function buildToolbar() {
   const cg = $('color-group');
   for (const c of COLORS) {
@@ -282,30 +366,48 @@ function buildToolbar() {
   }
   const wg = $('width-group');
   for (const w of WIDTHS) {
-    const b = document.createElement('button');
-    b.className = 'width-btn';
-    b.title = w.label;
+    const b = sizeButton(w.dot, '太さ: ' + w.label, false);
     b.dataset.value = w.value;
-    b.innerHTML = `<i style="width:${w.dot}px;height:${w.dot}px"></i>`;
     b.addEventListener('click', () => { settings.width = w.value; settings.tool = 'pen'; applySettings(); });
     wg.append(b);
   }
+  const eg = $('eraser-size-group');
+  for (const z of ERASER_SIZES) {
+    const b = sizeButton(z.dot, '消しゴムの大きさ: ' + z.label, true);
+    b.dataset.value = z.value;
+    b.addEventListener('click', () => { settings.eraserSize = z.value; applySettings(); });
+    eg.append(b);
+  }
+  for (const b of $('eraser-mode-group').children) {
+    b.addEventListener('click', () => { settings.eraserMode = b.dataset.mode; applySettings(); });
+  }
   $('tool-pen').addEventListener('click', () => { settings.tool = 'pen'; applySettings(); });
   $('tool-eraser').addEventListener('click', () => { settings.tool = 'eraser'; applySettings(); });
+  // パレットを隠す/出す
+  $('btn-tools').addEventListener('click', () => { settings.palette = !settings.palette; applySettings(); });
 }
 
 // 設定をエディタとボタンの見た目に反映
 function applySettings() {
+  const pen = settings.tool === 'pen';
   editor.setTool(settings.tool);
   editor.setColor(settings.color);
   editor.setWidth(settings.width);
-  $('tool-pen').classList.toggle('active', settings.tool === 'pen');
-  $('tool-eraser').classList.toggle('active', settings.tool === 'eraser');
+  editor.setEraser(settings.eraserMode, settings.eraserSize);
+  $('tool-pen').classList.toggle('active', pen);
+  $('tool-eraser').classList.toggle('active', !pen);
+  // ペンの時は色・太さ、消しゴムの時は消し方・大きさを出す
+  for (const el of document.querySelectorAll('.pen-only')) el.hidden = !pen;
+  for (const el of document.querySelectorAll('.eraser-only')) el.hidden = pen;
   for (const b of $('color-group').children) b.classList.toggle('active', b.dataset.value === settings.color);
   for (const b of $('width-group').children) {
     b.classList.toggle('active', Number(b.dataset.value) === settings.width);
     b.style.color = settings.color; // 太さの丸を今の色で表示
   }
+  for (const b of $('eraser-size-group').children) b.classList.toggle('active', Number(b.dataset.value) === settings.eraserSize);
+  for (const b of $('eraser-mode-group').children) b.classList.toggle('active', b.dataset.mode === settings.eraserMode);
+  $('palette').hidden = !settings.palette;
+  $('btn-tools').classList.toggle('active', settings.palette);
   saveSettings();
 }
 
@@ -403,6 +505,8 @@ async function runExport(kind) {
     if (kind === 'pdf') {
       const pages = await loadPages(note);
       files = [new File([await makePdf(pages, note.title)], base + '.pdf', { type: 'application/pdf' })];
+    } else if (kind === 'pdf-page') {
+      files = [new File([await makePdf([page], note.title)], `${base}_p${pageIndex + 1}.pdf`, { type: 'application/pdf' })];
     } else if (kind === 'png-page') {
       const c = renderPageCanvas(page, PNG_WIDTH);
       files = [new File([await canvasToBlob(c)], `${base}_p${pageIndex + 1}.png`, { type: 'image/png' })];
@@ -502,20 +606,36 @@ syncAction('sync-restore', async (status) => {
   showList();
 });
 
-$('sync-file').addEventListener('click', () => $('restore-file').click());
+// ===== JSON の読み込み(一覧・書き出しダイアログ・PC同期ダイアログ共通) =====
+// 結果の表示先は、どこから開いたかで切り替える
+let importReport = null;
+function pickImportFile(report) {
+  importReport = report;
+  $('restore-file').click();
+}
 $('restore-file').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  const status = $('sync-status');
+  const report = importReport || ((msg) => toast(msg, 4000));
   try {
-    setStatus(status, '読み込み中…');
+    report('読み込み中…');
+    await flush();
     const r = await importBackup(JSON.parse(await file.text()));
-    setStatus(status, `復元しました: 追加 ${r.added}・更新 ${r.updated}・変更なし ${r.skipped}`);
-    showList();
+    report(`読み込みました: 追加 ${r.added}・更新 ${r.updated}・変更なし ${r.skipped}`);
+    if (note) await openNote(note.id, pageIndex); // 開いているノートが更新された場合に備えて開き直す
+    else showList();
   } catch (err) {
-    setStatus(status, 'エラー: ' + err.message, true);
+    console.error(err);
+    report('読み込めませんでした: ' + err.message, true);
   }
+});
+
+$('btn-import').addEventListener('click', () => pickImportFile((msg) => toast(msg, 4000)));
+$('sync-file').addEventListener('click', () => pickImportFile((msg, err) => setStatus($('sync-status'), msg, err)));
+$('export-import').addEventListener('click', () => {
+  $('export-share').hidden = true;
+  pickImportFile((msg, err) => setStatus($('export-status'), msg, err));
 });
 
 syncAction('sync-backup-all', async (status) => {

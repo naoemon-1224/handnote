@@ -10,10 +10,11 @@ import { PAGE_W, PAGE_H, STRIDE, drawStroke, drawPage } from './renderer.js';
 
 const MAX_DPR = 2;              // 高解像度化の上限(3倍以上の端末でもメモリを使いすぎない)
 const MARGIN = 16;              // ページの周りの余白(CSS px)
-const ERASER_RADIUS = 12;       // 消しゴムの半径(画面上の CSS px)
+const SWIPE_DIST = 110;         // 2本指の横スワイプでページを送るのに必要な距離(CSS px)
 const HISTORY_LIMIT = 200;      // 元に戻せる回数
 const PALM_GUARD_MS = 400;      // ペンを離した直後の指タッチを無視する時間(手のひら対策)
 const TWO_FINGER_TAP_MS = 250;  // 2本指タップ(=元に戻す)と判定する最大時間
+const SWIPE_MAX_ZOOM = 0.2;     // スワイプとみなす拡大率の変化の上限(これ以上はピンチ操作)
 const BG_COLOR = '#e9e9ee';
 
 export class Editor {
@@ -21,11 +22,15 @@ export class Editor {
    * @param wrap      キャンバスを入れる要素
    * @param onChange  ページ内容が変わった時に呼ばれる(自動保存用)
    * @param onHistory 元に戻す/やり直しの可否が変わった時に呼ばれる(ボタン表示用)
+   * @param onSwipe   2本指の横スワイプが決まった時に呼ばれる(dir: +1=次へ, -1=前へ)
+   * @param onSwipeHint スワイプ中の案内表示用(dir: 0=非表示, ready: 離せば決まるか)
    */
-  constructor(wrap, { onChange, onHistory }) {
+  constructor(wrap, { onChange, onHistory, onSwipe, onSwipeHint }) {
     this.wrap = wrap;
     this.onChange = onChange || (() => {});
     this.onHistory = onHistory || (() => {});
+    this.onSwipe = onSwipe || (() => {});
+    this.onSwipeHint = onSwipeHint || (() => {});
 
     this.base = document.createElement('canvas');
     this.live = document.createElement('canvas');
@@ -37,6 +42,8 @@ export class Editor {
     this.tool = 'pen';
     this.color = '#222222';
     this.width = 3;
+    this.eraserMode = 'stroke';  // 'stroke' = 線ごと消す / 'partial' = なぞった部分だけ消す
+    this.eraserRadius = 12;      // 消しゴムの半径(画面上の CSS px)
 
     // 表示中のページ
     this.page = null;
@@ -69,6 +76,7 @@ export class Editor {
   setPage(page) {
     this.endPen();
     this.page = page;
+    this.view.y = MARGIN; // 別のページに移ったらページの上端から表示する(拡大率はそのまま)
     if (!this.histories.has(page.id)) this.histories.set(page.id, { undo: [], redo: [] });
     this.clampView();
     this.render();
@@ -83,6 +91,7 @@ export class Editor {
   setTool(tool) { this.tool = tool; this.eraserPos = null; this.clearLive(); }
   setColor(c) { this.color = c; }
   setWidth(w) { this.width = w; }
+  setEraser(mode, radius) { this.eraserMode = mode; this.eraserRadius = radius; this.schedule(); }
 
   setBackground(bg) {
     this.page.bg = bg;
@@ -221,7 +230,7 @@ export class Editor {
         const ctx = this.lctx;
         ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
         ctx.beginPath();
-        ctx.arc(this.eraserPos.x, this.eraserPos.y, ERASER_RADIUS, 0, Math.PI * 2);
+        ctx.arc(this.eraserPos.x, this.eraserPos.y, this.eraserRadius, 0, Math.PI * 2);
         ctx.lineWidth = 1.5;
         ctx.strokeStyle = 'rgba(40,70,140,.8)';
         ctx.stroke();
@@ -273,7 +282,8 @@ export class Editor {
 
     const pos = this.toPage(e.clientX, e.clientY);
     if (this.tool === 'eraser') {
-      this.pen = { id: e.pointerId, mode: 'erase', removed: [], last: pos };
+      // 消す前の並びを覚えておき、元に戻す時はそっくり戻す
+      this.pen = { id: e.pointerId, mode: 'erase', before: this.page.strokes.slice(), changed: false, last: pos };
       this.eraseAt(pos);
       this.trackEraserCursor(e);
     } else {
@@ -350,41 +360,45 @@ export class Editor {
       }
       this.clearLive();
     } else if (pen.mode === 'erase') {
-      if (pen.removed.length) this.pushHistory({ type: 'erase', items: pen.removed });
+      if (pen.changed) this.pushHistory({ type: 'set', before: pen.before, after: this.page.strokes.slice() });
       this.schedule();
     }
   }
 
-  // ===== 消しゴム(ストローク単位) =====
+  // ===== 消しゴム =====
 
   trackEraserCursor(e) {
     this.eraserPos = { x: e.clientX - this.rect.left, y: e.clientY - this.rect.top };
     this.schedule();
   }
 
-  // 前回位置から今回位置まで、消しゴムの円が通った範囲にかかるストロークを消す
+  // 前回位置から今回位置まで、消しゴムの円が通った範囲を消す
+  //   線ごと: 円に触れたストロークをまるごと消す
+  //   部分  : 円の中に入った部分だけ切り取り、残りを別々のストロークに分割する
   eraseAt(pos) {
     const pen = this.pen;
-    const r = ERASER_RADIUS / this.view.s;
+    const r = this.eraserRadius / this.view.s;
     const last = pen.last;
     const dist = Math.hypot(pos.x - last.x, pos.y - last.y);
-    const steps = Math.max(1, Math.ceil(dist / r));
+    const steps = Math.max(1, Math.ceil(dist / (r * 0.5))); // 円の間隔を半径の半分にして消し残しを防ぐ
     const strokes = this.page.strokes;
+    const partial = this.eraserMode === 'partial';
     let hit = false;
     for (let k = 1; k <= steps; k++) {
       const px = last.x + ((pos.x - last.x) * k) / steps;
       const py = last.y + ((pos.y - last.y) * k) / steps;
       for (let i = strokes.length - 1; i >= 0; i--) {
-        if (hitStroke(strokes[i], px, py, r)) {
-          // 元の位置(index)も記録しておき、元に戻す時に同じ位置へ戻す
-          pen.removed.push({ index: i, stroke: strokes[i] });
+        if (partial) {
+          const pieces = cutStroke(strokes[i], px, py, r);
+          if (pieces) { strokes.splice(i, 1, ...pieces); hit = true; }
+        } else if (hitStroke(strokes[i], px, py, r)) {
           strokes.splice(i, 1);
           hit = true;
         }
       }
     }
     pen.last = pos;
-    if (hit) { this.needsBase = true; this.onChange(); }
+    if (hit) { pen.changed = true; this.needsBase = true; this.onChange(); }
   }
 
   // ===== 元に戻す / やり直し =====
@@ -407,9 +421,8 @@ export class Editor {
     if (a.type === 'add') {
       const i = strokes.lastIndexOf(a.stroke);
       if (i >= 0) strokes.splice(i, 1);
-    } else if (a.type === 'erase') {
-      // 消した順と逆順に元の位置へ戻すと、消す前と同じ並びになる
-      for (let j = a.items.length - 1; j >= 0; j--) strokes.splice(a.items[j].index, 0, a.items[j].stroke);
+    } else if (a.type === 'set') {
+      this.page.strokes = a.before.slice(); // 消しゴムを使う前の並びに戻す
     }
     h.redo.push(a);
     this.afterHistoryChange();
@@ -423,11 +436,8 @@ export class Editor {
     const strokes = this.page.strokes;
     if (a.type === 'add') {
       strokes.push(a.stroke);
-    } else if (a.type === 'erase') {
-      for (const item of a.items) {
-        const i = strokes.indexOf(item.stroke);
-        if (i >= 0) strokes.splice(i, 1);
-      }
+    } else if (a.type === 'set') {
+      this.page.strokes = a.after.slice();
     }
     h.undo.push(a);
     this.afterHistoryChange();
@@ -482,14 +492,52 @@ export class Editor {
       const ox = c0.x - this.rect.left, oy = c0.y - this.rect.top;
       const nx = c.x - this.rect.left, ny = c.y - this.rect.top;
       this.view = { s, x: nx - (ox - v0.x) * k, y: ny - (oy - v0.y) * k };
+      const wantX = this.view.x;
+      this.clampView();
+      // 横スワイプの判定: ページがもう横に動かせない(端に着いている)のに、さらに横へ動かした量。
+      // 拡大率がほとんど変わらず、縦より横に大きく動いている時だけスワイプとみなす
+      const over = wantX - this.view.x;
+      const horizontal = Math.abs(c.x - c0.x) > Math.abs(c.y - c0.y) * 1.5;
+      const noZoom = Math.abs(d / Math.max(d0, 1) - 1) < SWIPE_MAX_ZOOM;
+      g.swipe = horizontal && noZoom && Math.abs(over) > 20 ? over : 0;
+      this.showSwipeHint();
+      this.updateGestureView();
+      return;
     }
     this.clampView();
     this.updateGestureView();
   }
 
+  // スワイプの向き: 指を左へ動かす = 次のページ(+1)、右へ = 前のページ(-1)
+  swipeDir() {
+    const g = this.gesture;
+    return g && g.swipe ? (g.swipe < 0 ? 1 : -1) : 0;
+  }
+
+  showSwipeHint() {
+    const g = this.gesture;
+    this.onSwipeHint(this.swipeDir(), !!(g && Math.abs(g.swipe) >= SWIPE_DIST));
+  }
+
   touchUp(e) {
     if (this.ignored.delete(e.pointerId)) return;
-    if (!this.touches.delete(e.pointerId)) return;
+    if (!this.touches.has(e.pointerId)) return;
+    // 2本指スワイプ: 最初の1本を離した時点で決める(2本同時には離れないため)
+    const g = this.gesture;
+    if (g && g.pts.length === 2 && e.type === 'pointerup' && Math.abs(g.swipe || 0) >= SWIPE_DIST) {
+      const dir = this.swipeDir();
+      for (const id of this.touches.keys()) if (id !== e.pointerId) this.ignored.add(id); // 残りの指は無視
+      this.touches.clear();
+      this.gesture = null;
+      this.tapInfo = null;
+      this.onSwipeHint(0, false);
+      if (this.gestureOrigin) this.view = { ...this.gestureOrigin };
+      this.render();
+      this.onSwipe(dir);
+      return;
+    }
+    this.onSwipeHint(0, false);
+    this.touches.delete(e.pointerId);
     if (this.touches.size > 0) {
       this.startGesture(); // 残った指で続きができるよう基準を取り直す
       return;
@@ -506,7 +554,7 @@ export class Editor {
   // 現在の指の位置と view を基準にしてジェスチャーを(再)開始
   startGesture() {
     const pts = [...this.touches.values()].slice(0, 2).map((p) => ({ ...p }));
-    this.gesture = { view0: { ...this.view }, pts };
+    this.gesture = { view0: { ...this.view }, pts, swipe: 0 };
   }
 
   // ペンが触れたら、直前に始まった指の操作(=手のひら)を取り消して表示位置を戻す
@@ -515,6 +563,7 @@ export class Editor {
     for (const id of this.touches.keys()) this.ignored.add(id);
     this.touches.clear();
     this.gesture = null;
+    this.onSwipeHint(0, false);
     if (this.gestureOrigin) this.view = { ...this.gestureOrigin };
     this.render();
   }
@@ -573,6 +622,78 @@ function hitStroke(s, px, py, r) {
     if (segDist2(px, py, p[i - STRIDE], p[i - STRIDE + 1], p[i], p[i + 1]) <= rr * rr) return true;
   }
   return false;
+}
+
+// 部分消し: 点(cx,cy)・半径 r の円の中に入った部分を切り取る。
+// 触れていなければ null、触れていれば残った部分のストロークの配列(空のこともある)を返す。
+// 線分が円をまたぐ所は交点で切るので、点の間隔が粗くても円の外の線は残る。
+function cutStroke(s, cx, cy, r) {
+  const rr = r + s.w * 0.5; // 線の太さの半分だけ広げる(見た目どおりに消えるように)
+  const b = bbox(s);
+  if (cx < b.x0 - rr || cx > b.x1 + rr || cy < b.y0 - rr || cy > b.y1 + rr) return null;
+  const p = s.pts;
+  const n = p.length / STRIDE;
+  const rr2 = rr * rr;
+  const inside = (i) => (p[i] - cx) ** 2 + (p[i + 1] - cy) ** 2 <= rr2;
+  if (n === 1) return inside(0) ? [] : null;
+
+  // 点 a→b を t(0〜1)で補間した点(座標・筆圧・時刻)
+  const lerp = (a, bb, t) => {
+    const out = [];
+    for (let k = 0; k < STRIDE; k++) out.push(p[a + k] + (p[bb + k] - p[a + k]) * t);
+    return out;
+  };
+  const pt = (i) => Array.from(p.subarray(i, i + STRIDE));
+
+  const pieces = [];
+  let cur = inside(0) ? [] : [pt(0)];
+  let hit = false;
+  for (let i = STRIDE; i < p.length; i += STRIDE) {
+    const a = i - STRIDE;
+    // 線分と円の交わる範囲 [t0, t1] を2次方程式で求める
+    const dx = p[i] - p[a], dy = p[i + 1] - p[a + 1];
+    const fx = p[a] - cx, fy = p[a + 1] - cy;
+    const A = dx * dx + dy * dy;
+    let t0 = 2, t1 = -1; // 交わらない
+    if (A === 0) {
+      if (inside(a)) { t0 = 0; t1 = 1; }
+    } else {
+      const B = 2 * (fx * dx + fy * dy);
+      const C = fx * fx + fy * fy - rr2;
+      const disc = B * B - 4 * A * C;
+      if (disc > 0) {
+        const sq = Math.sqrt(disc);
+        t0 = Math.max(0, (-B - sq) / (2 * A));
+        t1 = Math.min(1, (-B + sq) / (2 * A));
+      }
+    }
+    if (t0 >= 1 || t1 <= 0 || t0 >= t1) {
+      // この線分は消しゴムに触れていない
+      if (cur.length === 0) cur.push(pt(a));
+      cur.push(pt(i));
+      continue;
+    }
+    hit = true;
+    if (t0 > 0) {
+      if (cur.length === 0) cur.push(pt(a));
+      cur.push(lerp(a, i, t0)); // 円に入る所で切る
+    }
+    if (cur.length) pieces.push(cur);
+    cur = t1 < 1 ? [lerp(a, i, t1), pt(i)] : []; // 円から出た所から新しい線
+  }
+  if (!hit) return null;
+  if (cur.length) pieces.push(cur);
+
+  const result = [];
+  for (const pc of pieces) {
+    if (pc.length < 2) continue;
+    // ごく短い切れ端は残さない
+    let len = 0;
+    for (let j = 1; j < pc.length; j++) len += Math.hypot(pc[j][0] - pc[j - 1][0], pc[j][1] - pc[j - 1][1]);
+    if (len < 0.5) continue;
+    result.push({ c: s.c, w: s.w, pts: new Float32Array(pc.flat()) });
+  }
+  return result;
 }
 
 // 点と線分の距離の2乗

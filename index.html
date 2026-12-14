@@ -21,6 +21,7 @@
     <header class="list-header">
       <h1>手書きノート</h1>
       <div class="header-buttons">
+        <button id="btn-import" title="JSONのバックアップからノートを読み込む">読み込み</button>
         <button id="btn-sync">PC同期</button>
         <button id="btn-new-note" class="primary">＋ 新規ノート</button>
       </div>
@@ -31,22 +32,26 @@
 
   <!-- ===== 編集画面 ===== -->
   <section id="editor-screen" class="screen" hidden>
-    <div class="toolbar">
-      <div class="group">
+    <!-- 上のバー: iPad 純正メモ風に、白い丸いボタンのまとまりを並べる。
+         ページ送りの矢印もここに置く(書く領域・手のひらが当たる場所に重ならない) -->
+    <header class="topbar">
+      <div class="pill">
         <button id="btn-back" title="一覧へ戻る">‹ 一覧</button>
-        <button id="note-title" class="title" title="名前を変更"></button>
       </div>
-      <div class="group">
-        <button id="tool-pen" class="tool" title="ペン">
-          <svg viewBox="0 0 24 24"><path d="M3 21l3.8-1 11-11-2.8-2.8-11 11L3 21zM16.5 4.5l2.8 2.8 1.4-1.4a1 1 0 000-1.4l-1.4-1.4a1 1 0 00-1.4 0l-1.4 1.4z"/></svg>
+      <button id="note-title" class="title-btn" title="タップしてノート名を変更">
+        <span id="note-title-text"></span>
+        <svg viewBox="0 0 24 24"><path d="M3 21l3.8-1 11-11-2.8-2.8-11 11L3 21zM16.5 4.5l2.8 2.8 1.4-1.4a1 1 0 000-1.4l-1.4-1.4a1 1 0 00-1.4 0l-1.4 1.4z"/></svg>
+      </button>
+      <div class="pill nav">
+        <button id="btn-prev" title="前のページ">
+          <svg viewBox="0 0 24 24"><path d="M15.4 4.6L8 12l7.4 7.4-1.4 1.4L5.2 12 14 3.2z"/></svg>
         </button>
-        <button id="tool-eraser" class="tool" title="消しゴム(ストローク単位)">
-          <svg viewBox="0 0 24 24"><path d="M16.2 3.6l4.2 4.2a1.5 1.5 0 010 2.1L11 19.3H20v1.7H8.6l-4.9-4.9a1.5 1.5 0 010-2.1L14.1 3.6a1.5 1.5 0 012.1 0zM5.4 15l3.7 3.6h.4l3.1-3.1-3.8-3.8L5.4 15z"/></svg>
+        <button id="page-label" class="page-label" title="ページの操作(背景・追加・削除)">1/1</button>
+        <button id="btn-next" title="次のページ(最後のページではページを追加)">
+          <svg viewBox="0 0 24 24"><path d="M8.6 4.6L16 12l-7.4 7.4 1.4 1.4 8.8-8.8L10 3.2z"/></svg>
         </button>
       </div>
-      <div class="group" id="color-group"></div>
-      <div class="group" id="width-group"></div>
-      <div class="group">
+      <div class="pill">
         <button id="btn-undo" title="元に戻す">
           <svg viewBox="0 0 24 24"><path d="M12.5 8c-2.6 0-5 1-6.9 2.6L2 7v9h9l-3.6-3.6A8 8 0 0120.4 16l2.3-.8A10.5 10.5 0 0012.5 8z"/></svg>
         </button>
@@ -54,37 +59,85 @@
           <svg viewBox="0 0 24 24"><path d="M18.4 10.6A10.5 10.5 0 001.3 15.2l2.3.8A8 8 0 0116.6 12.4L13 16h9V7l-3.6 3.6z"/></svg>
         </button>
       </div>
-      <div class="group">
-        <select id="bg-select" title="ページの背景">
-          <option value="blank">無地</option>
-          <option value="lined">横罫</option>
-          <option value="grid">方眼</option>
-        </select>
+      <div class="pill">
+        <button id="btn-export" title="書き出し(PDF・PNG・JSON)・PCへ送信">
+          <svg viewBox="0 0 24 24"><path d="M12 2.5l4.6 4.6-1.4 1.4L13 6.3V15h-2V6.3L8.8 8.5 7.4 7.1zM5 10h4v2H6v8h12v-8h-3v-2h4a1 1 0 011 1v10a1 1 0 01-1 1H5a1 1 0 01-1-1V11a1 1 0 011-1z"/></svg>
+        </button>
       </div>
-      <div class="group">
-        <button id="btn-prev" title="前のページ">‹</button>
-        <span id="page-label" class="page-label">1/1</span>
-        <button id="btn-next" title="次のページ">›</button>
-        <button id="btn-add-page" title="このページの後ろにページを追加">＋頁</button>
-        <button id="btn-del-page" title="このページを削除">削除</button>
-      </div>
-      <div class="group">
-        <button id="btn-export" title="PDF/PNG書き出し・PCへ送信">書き出し</button>
+      <!-- 道具パレットを隠す/出すボタン(純正メモのペンのボタンに相当) -->
+      <button id="btn-tools" class="round-btn active" title="道具を隠す/出す">
+        <svg viewBox="0 0 24 24"><path d="M12 1.5a10.5 10.5 0 110 21 10.5 10.5 0 010-21zm0 2a8.5 8.5 0 00-5.4 15.1l1.6-6.4L12 4.3l3.8 7.9 1.6 6.4A8.5 8.5 0 0012 3.5zm-1.6 10.3l-1.2 5.9a8.5 8.5 0 005.6 0l-1.2-5.9z"/></svg>
+      </button>
+    </header>
+
+    <!-- キャンバス(描画領域)。中身は editor.js が生成する -->
+    <div id="canvas-wrap" class="canvas-wrap">
+      <!-- 2本指の横スワイプ中に出す案内 -->
+      <div id="swipe-hint" class="swipe-hint" hidden></div>
+    </div>
+
+    <!-- 下の道具パレット(折りたたみ可能) -->
+    <div id="palette" class="palette">
+      <div class="pal">
+        <div class="pal-group">
+          <button id="tool-pen" class="tool" title="ペン">
+            <svg viewBox="0 0 24 24"><path d="M3 21l3.8-1 11-11-2.8-2.8-11 11L3 21zM16.5 4.5l2.8 2.8 1.4-1.4a1 1 0 000-1.4l-1.4-1.4a1 1 0 00-1.4 0l-1.4 1.4z"/></svg>
+          </button>
+          <button id="tool-eraser" class="tool" title="消しゴム">
+            <svg viewBox="0 0 24 24"><path d="M16.2 3.6l4.2 4.2a1.5 1.5 0 010 2.1L11 19.3H20v1.7H8.6l-4.9-4.9a1.5 1.5 0 010-2.1L14.1 3.6a1.5 1.5 0 012.1 0zM5.4 15l3.7 3.6h.4l3.1-3.1-3.8-3.8L5.4 15z"/></svg>
+          </button>
+        </div>
+        <!-- ペンの時に出す: 色・太さ -->
+        <div class="pal-group pen-only" id="color-group"></div>
+        <div class="pal-group pen-only" id="width-group"></div>
+        <!-- 消しゴムの時に出す: 消し方・大きさ -->
+        <div class="pal-group eraser-only seg" id="eraser-mode-group">
+          <button data-mode="stroke" title="触れた線をまるごと消す">線ごと</button>
+          <button data-mode="partial" title="なぞった部分だけ消す">部分</button>
+        </div>
+        <div class="pal-group eraser-only" id="eraser-size-group"></div>
       </div>
     </div>
-    <!-- キャンバス(描画領域)。中身は editor.js が生成する -->
-    <div id="canvas-wrap" class="canvas-wrap"></div>
   </section>
+
+  <!-- ===== ページメニュー(ページ番号をタップ) ===== -->
+  <dialog id="page-dialog" class="menu-dialog">
+    <h2 id="page-dialog-title">ページ</h2>
+    <div class="menu-label">このページの背景</div>
+    <div class="seg wide" id="bg-group">
+      <button data-bg="blank">無地</button>
+      <button data-bg="lined">横罫</button>
+      <button data-bg="grid">方眼</button>
+    </div>
+    <div class="menu-list">
+      <button id="btn-add-page">＋ 後ろにページを追加</button>
+      <button id="btn-add-page-before">＋ 前にページを追加</button>
+      <button id="btn-del-page" class="danger">このページを削除</button>
+    </div>
+    <p class="menu-note">ページ送り: 上の ‹ › ボタン、または2本指で左右にスワイプ。最後(最初)のページでさらにスワイプするとページを追加します。</p>
+    <div class="dlg-footer"><button id="page-close">閉じる</button></div>
+  </dialog>
 
   <!-- ===== 書き出しダイアログ(編集画面) ===== -->
   <dialog id="export-dialog">
     <h2>書き出し</h2>
+    <div class="menu-label">このページ</div>
     <div class="dlg-grid">
-      <button data-export="pdf">PDF(全ページ)</button>
-      <button data-export="png-page">PNG(このページ)</button>
+      <button data-export="png-page">PNG</button>
+      <button data-export="pdf-page">PDF</button>
+    </div>
+    <div class="menu-label">ノート全体</div>
+    <div class="dlg-grid">
       <button data-export="png-all">PNG(全ページ)</button>
-      <button data-export="json">バックアップ(JSON)</button>
-      <button data-export="pc" class="primary">PCへ送信</button>
+      <button data-export="pdf">PDF(全ページ)</button>
+    </div>
+    <div class="menu-label">バックアップ(ストロークのデータ)</div>
+    <div class="dlg-grid">
+      <button data-export="json">JSONで書き出し</button>
+      <button id="export-import">JSONを読み込む</button>
+    </div>
+    <div class="dlg-grid one">
+      <button data-export="pc" class="primary">PCへ送信(PDF + バックアップ)</button>
     </div>
     <p id="export-status" class="status"></p>
     <div class="dlg-footer">
@@ -115,8 +168,10 @@
       <button id="sync-share" class="primary" hidden>共有・保存する</button>
       <button id="sync-close">閉じる</button>
     </div>
-    <input id="restore-file" type="file" accept=".json,application/json" hidden>
   </dialog>
+
+  <!-- JSON 読み込み用(一覧・書き出し・PC同期の各画面から共通で使う) -->
+  <input id="restore-file" type="file" accept=".json,application/json" hidden>
 
   <div id="toast" class="toast" hidden></div>
 
