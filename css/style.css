@@ -1,0 +1,136 @@
+/* ===== 全体 ===== */
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;              /* 画面全体のバウンススクロールを防ぐ */
+  overscroll-behavior: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  background: #e9e9ee;
+  color: #222;
+  /* iPad Safari: 長押しの選択・拡大鏡・コールアウトを無効化 */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.screen {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  /* ノッチ・ホームバーを避ける */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.screen[hidden] { display: none; }
+
+button, select {
+  font: inherit;
+  font-size: 15px;
+  color: inherit;
+  background: #fff;
+  border: 1px solid #c8c8d0;
+  border-radius: 8px;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 10px;
+  touch-action: manipulation;   /* ダブルタップズームを防ぐ */
+}
+button:active { background: #e4e8f2; }
+button.primary { background: #26468c; color: #fff; border-color: #26468c; }
+
+/* ===== 一覧画面 ===== */
+.list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 20px;
+  background: #fff;
+  border-bottom: 1px solid #d8d8de;
+}
+.list-header h1 { font-size: 20px; margin: 0; }
+
+.note-grid {
+  flex: 1;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;           /* 一覧は縦スクロールだけ許可 */
+  padding: 20px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 20px;
+  align-content: start;
+}
+.note-card {
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 1px 3px rgba(0,0,0,.15);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.note-card .thumb {
+  aspect-ratio: 1000 / 1414;      /* A4縦 */
+  background: #fafafa center / contain no-repeat;
+  border-bottom: 1px solid #eee;
+}
+.note-card .meta { padding: 8px 10px 4px; }
+.note-card .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-card .info { font-size: 12px; color: #777; margin-top: 2px; }
+.note-card .actions { display: flex; gap: 6px; padding: 6px 10px 10px; }
+.note-card .actions button { flex: 1; height: 32px; font-size: 13px; padding: 0 4px; }
+.empty { text-align: center; color: #777; }
+
+/* ===== 編集画面 ===== */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  background: #fff;
+  border-bottom: 1px solid #d8d8de;
+  overflow-x: auto;              /* 縦向きで入りきらない時は横スクロール */
+  touch-action: pan-x;
+  flex-shrink: 0;
+}
+.toolbar .group { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.toolbar button { padding: 0 8px; }
+.toolbar svg { width: 22px; height: 22px; fill: currentColor; display: block; }
+.toolbar .title {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-color: transparent;
+  font-weight: 600;
+}
+.toolbar .active { background: #26468c; color: #fff; border-color: #26468c; }
+.toolbar button:disabled { opacity: .35; }
+.page-label { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* 色ボタン: 丸い色見本 */
+.color-btn { padding: 0; display: flex; align-items: center; justify-content: center; }
+.color-btn i { width: 22px; height: 22px; border-radius: 50%; display: block; }
+.color-btn.active { background: #fff; color: inherit; border: 2px solid #26468c; }
+
+/* 太さボタン: 太さに応じた丸 */
+.width-btn { padding: 0; display: flex; align-items: center; justify-content: center; }
+.width-btn i { border-radius: 50%; display: block; background: currentColor; }
+.width-btn.active { background: #fff; color: inherit; border: 2px solid #26468c; }
+
+.canvas-wrap {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  touch-action: none;            /* スクロール・ズーム・ダブルタップをすべて自前で処理 */
+  background: #e9e9ee;
+}
+.canvas-wrap canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  touch-action: none;
+}
