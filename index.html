@@ -20,7 +20,10 @@
   <section id="list-screen" class="screen">
     <header class="list-header">
       <h1>手書きノート</h1>
-      <button id="btn-new-note" class="primary">＋ 新規ノート</button>
+      <div class="header-buttons">
+        <button id="btn-sync">PC同期</button>
+        <button id="btn-new-note" class="primary">＋ 新規ノート</button>
+      </div>
     </header>
     <div id="note-grid" class="note-grid"></div>
     <p id="empty-msg" class="empty" hidden>ノートがありません。「＋ 新規ノート」で作成してください。</p>
@@ -65,10 +68,57 @@
         <button id="btn-add-page" title="このページの後ろにページを追加">＋頁</button>
         <button id="btn-del-page" title="このページを削除">削除</button>
       </div>
+      <div class="group">
+        <button id="btn-export" title="PDF/PNG書き出し・PCへ送信">書き出し</button>
+      </div>
     </div>
     <!-- キャンバス(描画領域)。中身は editor.js が生成する -->
     <div id="canvas-wrap" class="canvas-wrap"></div>
   </section>
+
+  <!-- ===== 書き出しダイアログ(編集画面) ===== -->
+  <dialog id="export-dialog">
+    <h2>書き出し</h2>
+    <div class="dlg-grid">
+      <button data-export="pdf">PDF(全ページ)</button>
+      <button data-export="png-page">PNG(このページ)</button>
+      <button data-export="png-all">PNG(全ページ)</button>
+      <button data-export="json">バックアップ(JSON)</button>
+      <button data-export="pc" class="primary">PCへ送信</button>
+    </div>
+    <p id="export-status" class="status"></p>
+    <div class="dlg-footer">
+      <button id="export-share" class="primary" hidden>共有・保存する</button>
+      <button id="export-close">閉じる</button>
+    </div>
+  </dialog>
+
+  <!-- ===== PC同期ダイアログ(一覧画面) ===== -->
+  <dialog id="sync-dialog">
+    <h2>PC同期</h2>
+    <label class="field">PCのアドレス
+      <input id="sync-url" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://192.168.1.10:8443">
+    </label>
+    <label class="field">合言葉(PCのサーバー画面に表示)
+      <input id="sync-token" type="text" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+    </label>
+    <label class="check"><input id="sync-auto" type="checkbox"> ノートを閉じた時に自動でPCへ送信</label>
+    <div class="dlg-grid">
+      <button id="sync-test">接続テスト</button>
+      <button id="sync-upload" class="primary">変更をPCへ送信</button>
+      <button id="sync-restore">PCから復元</button>
+      <button id="sync-file">ファイルから復元</button>
+      <button id="sync-backup-all">全ノートをバックアップ(JSON)</button>
+    </div>
+    <p id="sync-status" class="status"></p>
+    <div class="dlg-footer">
+      <button id="sync-share" class="primary" hidden>共有・保存する</button>
+      <button id="sync-close">閉じる</button>
+    </div>
+    <input id="restore-file" type="file" accept=".json,application/json" hidden>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
 
   <script type="module" src="js/app.js"></script>
 </body>

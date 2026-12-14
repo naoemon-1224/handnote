@@ -134,3 +134,54 @@ button.primary { background: #26468c; color: #fff; border-color: #26468c; }
   transform-origin: 0 0;
   touch-action: none;
 }
+
+/* ===== フェーズ2: 書き出し・PC同期 ===== */
+.header-buttons { display: flex; gap: 8px; }
+
+/* 入力欄だけは文字を選択・入力できるようにする */
+input { -webkit-user-select: text; user-select: text; font: inherit; font-size: 16px; }
+
+dialog {
+  border: none;
+  border-radius: 14px;
+  padding: 20px;
+  width: min(480px, 92vw);
+  box-shadow: 0 10px 40px rgba(0,0,0,.25);
+  color: inherit;
+}
+dialog::backdrop { background: rgba(0,0,0,.3); }
+dialog h2 { margin: 0 0 14px; font-size: 18px; }
+.dlg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
+.dlg-grid button { height: 46px; }
+.dlg-footer { display: flex; justify-content: flex-end; gap: 8px; }
+.status { min-height: 1.4em; color: #444; font-size: 14px; white-space: pre-line; }
+.status.error { color: #c0261f; }
+.field { display: block; font-size: 13px; color: #555; margin-bottom: 10px; }
+.field input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid #c8c8d0;
+  border-radius: 8px;
+}
+.check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.check input { width: 20px; height: 20px; }
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  background: rgba(30,30,40,.9);
+  color: #fff;
+  padding: 10px 18px;
+  border-radius: 20px;
+  font-size: 14px;
+  z-index: 10;
+  pointer-events: none;
+}
+/* ツールバーの横スクロールバーは表示しない(指でスクロールはできる) */
+.toolbar { scrollbar-width: none; }
+.toolbar::-webkit-scrollbar { display: none; }

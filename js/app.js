@@ -2,6 +2,9 @@
 import * as db from './db.js';
 import { Editor } from './editor.js';
 import { renderPageCanvas } from './renderer.js';
+import { makePdf } from './pdf.js';
+import { loadPages, noteToBackup, allNotesBackup, importBackup, makeThumb } from './backup.js';
+import * as sync from './sync.js';
 
 // ペンの色と太さ(太さはページ座標の単位。ページ幅=1000)
 const COLORS = [
@@ -15,7 +18,7 @@ const WIDTHS = [
   { value: 6, label: '太', dot: 11 },
 ];
 const SAVE_DELAY_MS = 800;   // 最後の変更からこの時間後に自動保存
-const THUMB_WIDTH = 240;     // 一覧のサムネイル幅(px)
+const PNG_WIDTH = 2000;      // PNG 書き出しの幅(px)。A4 で約240dpi
 const LS_SETTINGS = 'handnote.settings';
 const LS_LAST = 'handnote.last';
 
@@ -191,12 +194,18 @@ async function closeNote() {
   if (changedSinceOpen) {
     try {
       const first = pageIndex === 0 ? page : await db.getPage(note.pages[0]);
-      const canvas = renderPageCanvas(first, THUMB_WIDTH);
-      note.thumb = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      canvas.width = canvas.height = 0; // メモリ解放
+      note.thumb = await makeThumb(first);
       await db.save({ note });
     } catch (err) {
       console.error(err);
+    }
+    // 設定されていれば、裏で PC へ送信(一覧画面はすぐ表示する)
+    const s = sync.getSyncSettings();
+    if (s.auto && sync.isConfigured()) {
+      const n = note;
+      sync.uploadNote(n)
+        .then(() => toast(`「${n.title}」をPCへ送信しました`))
+        .catch((err) => toast('PCへの送信に失敗: ' + err.message, 5000));
     }
   }
   note = null;
@@ -299,6 +308,224 @@ function applySettings() {
   }
   saveSettings();
 }
+
+// ===== 共有・保存の共通処理 =====
+
+// 画面下に短いメッセージを出す
+let toastTimer = 0;
+function toast(msg, ms = 2500) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+// ファイル名に使えない文字を置き換える
+function safeName(s) {
+  return (s || 'note').replace(/[\\/:*?"<>|\n\r\t]/g, '_').trim() || 'note';
+}
+
+function setStatus(el, msg, isError = false) {
+  el.textContent = msg;
+  el.classList.toggle('error', isError);
+}
+
+/**
+ * ファイルを共有シートで渡す(iPad: 「ファイルに保存」やGoogleドライブ等を選べる)。
+ * 共有シートを使えない環境(PC のブラウザ等)ではダウンロードする。
+ * ※ Safari は「ボタンを押した直後」でないと共有シートを開けないため、
+ *    ファイルを作ってから「共有・保存する」ボタンを押してもらう2段階にしている。
+ */
+async function shareFiles(files) {
+  if (navigator.canShare && navigator.canShare({ files })) {
+    try {
+      await navigator.share({ files });
+    } catch (err) {
+      if (err.name !== 'AbortError') throw err; // キャンセルは問題なし
+    }
+    return;
+  }
+  for (const f of files) {
+    const url = URL.createObjectURL(f);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = f.name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+}
+
+function canvasToBlob(canvas) {
+  return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+}
+
+// 共有ボタンと、それで渡すファイルを準備する
+function prepareShare(button, statusEl, files) {
+  button.hidden = false;
+  button.onclick = async () => {
+    try {
+      await shareFiles(files);
+    } catch (err) {
+      setStatus(statusEl, '共有できませんでした: ' + err.message, true);
+    }
+  };
+}
+
+// ===== 書き出しダイアログ(編集画面) =====
+const exportDialog = $('export-dialog');
+
+$('btn-export').addEventListener('click', () => {
+  $('export-share').hidden = true;
+  setStatus($('export-status'), '');
+  exportDialog.showModal();
+});
+$('export-close').addEventListener('click', () => exportDialog.close());
+
+for (const btn of exportDialog.querySelectorAll('[data-export]')) {
+  btn.addEventListener('click', () => runExport(btn.dataset.export));
+}
+
+let exporting = false;
+async function runExport(kind) {
+  if (exporting) return;
+  exporting = true;
+  const status = $('export-status');
+  const shareBtn = $('export-share');
+  shareBtn.hidden = true;
+  setStatus(status, '作成中…');
+  try {
+    await flush(); // 最新の内容で書き出す
+    const base = safeName(note.title);
+    let files;
+    if (kind === 'pdf') {
+      const pages = await loadPages(note);
+      files = [new File([await makePdf(pages, note.title)], base + '.pdf', { type: 'application/pdf' })];
+    } else if (kind === 'png-page') {
+      const c = renderPageCanvas(page, PNG_WIDTH);
+      files = [new File([await canvasToBlob(c)], `${base}_p${pageIndex + 1}.png`, { type: 'image/png' })];
+      c.width = c.height = 0;
+    } else if (kind === 'png-all') {
+      files = [];
+      for (let i = 0; i < note.pages.length; i++) {
+        setStatus(status, `作成中… ${i + 1}/${note.pages.length}`);
+        const p = i === pageIndex ? page : await db.getPage(note.pages[i]);
+        const c = renderPageCanvas(p, PNG_WIDTH);
+        files.push(new File([await canvasToBlob(c)], `${base}_p${i + 1}.png`, { type: 'image/png' }));
+        c.width = c.height = 0; // 1枚ずつメモリを解放
+      }
+    } else if (kind === 'json') {
+      const data = JSON.stringify(await noteToBackup(note));
+      files = [new File([data], base + '.json', { type: 'application/json' })];
+    } else if (kind === 'pc') {
+      setStatus(status, 'PCへ送信中…');
+      await sync.uploadNote(note);
+      setStatus(status, 'PCへ送信しました(PDF + バックアップ)');
+      return;
+    }
+    const size = files.reduce((n, f) => n + f.size, 0);
+    setStatus(status, `準備できました(${files.length}ファイル・${formatSize(size)})。\n「共有・保存する」から保存先を選んでください。`);
+    prepareShare(shareBtn, status, files);
+  } catch (err) {
+    console.error(err);
+    setStatus(status, 'エラー: ' + err.message, true);
+  } finally {
+    exporting = false;
+  }
+}
+
+function formatSize(n) {
+  return n < 1024 * 1024 ? Math.ceil(n / 1024) + 'KB' : (n / 1024 / 1024).toFixed(1) + 'MB';
+}
+
+// ===== PC同期ダイアログ(一覧画面) =====
+const syncDialog = $('sync-dialog');
+
+$('btn-sync').addEventListener('click', () => {
+  const s = sync.getSyncSettings();
+  $('sync-url').value = s.url;
+  $('sync-token').value = s.token;
+  $('sync-auto').checked = s.auto;
+  $('sync-share').hidden = true;
+  setStatus($('sync-status'), '');
+  syncDialog.showModal();
+});
+$('sync-close').addEventListener('click', () => { saveSyncForm(); syncDialog.close(); });
+
+function saveSyncForm() {
+  const s = sync.setSyncSettings({ url: $('sync-url').value, token: $('sync-token').value, auto: $('sync-auto').checked });
+  $('sync-url').value = s.url;
+}
+$('sync-auto').addEventListener('change', saveSyncForm);
+
+// 同期ダイアログのボタン処理を共通化(二重実行防止・エラー表示)
+let syncing = false;
+function syncAction(id, fn) {
+  $(id).addEventListener('click', async () => {
+    if (syncing) return;
+    syncing = true;
+    const status = $('sync-status');
+    $('sync-share').hidden = true;
+    try {
+      await fn(status);
+    } catch (err) {
+      console.error(err);
+      setStatus(status, 'エラー: ' + err.message, true);
+    } finally {
+      syncing = false;
+    }
+  });
+}
+
+syncAction('sync-test', async (status) => {
+  saveSyncForm();
+  setStatus(status, '接続中…');
+  const out = await sync.ping();
+  setStatus(status, `接続できました。\nPCの保存先: ${out}`);
+});
+
+syncAction('sync-upload', async (status) => {
+  saveSyncForm();
+  setStatus(status, '送信中…');
+  const n = await sync.uploadChanged((i, total, nt) => setStatus(status, `送信中… ${i + 1}/${total}「${nt.title}」`));
+  setStatus(status, n ? `${n}冊のノートをPCへ送信しました。` : '送信が必要なノートはありません(すべて送信済み)。');
+});
+
+syncAction('sync-restore', async (status) => {
+  saveSyncForm();
+  if (!confirm('PCに保存されているノートを取り込みます。\n同じノートがある場合は、更新日時が新しい方を残します。')) return;
+  setStatus(status, '復元中…');
+  const r = await sync.restoreFromPC((i, total, it) => setStatus(status, `復元中… ${i + 1}/${total}「${it.title}」`));
+  setStatus(status, `復元しました: 追加 ${r.added}・更新 ${r.updated}・変更なし ${r.skipped}`);
+  showList();
+});
+
+$('sync-file').addEventListener('click', () => $('restore-file').click());
+$('restore-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const status = $('sync-status');
+  try {
+    setStatus(status, '読み込み中…');
+    const r = await importBackup(JSON.parse(await file.text()));
+    setStatus(status, `復元しました: 追加 ${r.added}・更新 ${r.updated}・変更なし ${r.skipped}`);
+    showList();
+  } catch (err) {
+    setStatus(status, 'エラー: ' + err.message, true);
+  }
+});
+
+syncAction('sync-backup-all', async (status) => {
+  setStatus(status, '作成中…');
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const file = new File([JSON.stringify(await allNotesBackup())], `handnote-backup-${stamp}.json`, { type: 'application/json' });
+  setStatus(status, `準備できました(${formatSize(file.size)})。\n「共有・保存する」から保存先を選んでください。`);
+  prepareShare($('sync-share'), status, [file]);
+});
 
 // ===== 起動 =====
 async function start() {
