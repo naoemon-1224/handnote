@@ -7,6 +7,7 @@
 // メモリ使用量は一定(iPad 第9世代の縦向きで 1枚 約14MB)。
 
 import { STRIDE, drawStroke, drawPage, pageSize } from './renderer.js';
+import { detectScribble } from './scribble.js';
 
 const MAX_DPR = 2;              // 高解像度化の上限(3倍以上の端末でもメモリを使いすぎない)
 const MARGIN = 16;              // ページの周りの余白(CSS px)
@@ -25,12 +26,13 @@ export class Editor {
    * @param onSwipe   2本指の横スワイプが決まった時に呼ばれる(dir: +1=次へ, -1=前へ)
    * @param onSwipeHint スワイプ中の案内表示用(dir: 0=非表示, ready: 離せば決まるか)
    */
-  constructor(wrap, { onChange, onHistory, onSwipe, onSwipeHint }) {
+  constructor(wrap, { onChange, onHistory, onSwipe, onSwipeHint, onScribble }) {
     this.wrap = wrap;
     this.onChange = onChange || (() => {});
     this.onHistory = onHistory || (() => {});
     this.onSwipe = onSwipe || (() => {});
     this.onSwipeHint = onSwipeHint || (() => {});
+    this.onScribble = onScribble || (() => {}); // こすって消した時(消した本数)
 
     this.base = document.createElement('canvas');
     this.live = document.createElement('canvas');
@@ -44,6 +46,7 @@ export class Editor {
     this.width = 3;
     this.eraserMode = 'stroke';  // 'stroke' = 線ごと消す / 'partial' = なぞった部分だけ消す
     this.eraserRadius = 12;      // 消しゴムの半径(画面上の CSS px)
+    this.scribbleErase = true;   // こすって消す(スクリブル消去)を使うか
 
     // 表示中のページ
     this.page = null;
@@ -95,6 +98,7 @@ export class Editor {
   setTool(tool) { this.tool = tool; this.eraserPos = null; this.clearLive(); }
   setColor(c) { this.color = c; }
   setWidth(w) { this.width = w; }
+  setScribbleErase(on) { this.scribbleErase = on; }
   setEraser(mode, radius) { this.eraserMode = mode; this.eraserRadius = radius; this.schedule(); }
 
   // ページの向きを変える('portrait' / 'landscape')。線の座標はそのまま
@@ -371,7 +375,16 @@ export class Editor {
     if (pen.mode === 'draw') {
       if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
       const stroke = { c: pen.stroke.c, w: pen.stroke.w, pts: new Float32Array(pen.stroke.pts) };
-      if (stroke.pts.length > 0) {
+      // こすって消す: 書いた線がこすりで、下の線を覆っていれば、その線とこすった線を消す
+      const targets = this.scribbleErase && stroke.pts.length ? detectScribble(stroke, this.page.strokes) : null;
+      if (targets) {
+        const before = this.page.strokes.slice(); // こすった線は含まない → 元に戻してもこすった線は復活しない
+        const gone = new Set(targets);
+        this.page.strokes = before.filter((s) => !gone.has(s));
+        this.render();
+        this.pushHistory({ type: 'set', before, after: this.page.strokes.slice() }); // 1回の元に戻すで全部戻る
+        this.onScribble(targets.length);
+      } else if (stroke.pts.length > 0) {
         this.page.strokes.push(stroke);
         if (this.needsBase) this.render(); else this.appendToBase(stroke);
         this.pushHistory({ type: 'add', stroke });

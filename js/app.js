@@ -37,6 +37,7 @@ const DEFAULT_SETTINGS = {
   eraserMode: 'stroke',
   eraserSize: ERASER_SIZES[1].value,
   palette: true,
+  scribble: true,   // こすって消す
 };
 const LS_SETTINGS = 'handnote.settings';
 const LS_LAST = 'handnote.last';
@@ -61,6 +62,7 @@ const editor = new Editor($('canvas-wrap'), {
   },
   onSwipe: (dir) => turnPage(dir),
   onSwipeHint: showSwipeHint,
+  onScribble: (n) => toast(`こすって ${n} 本の線を消しました(元に戻すで復元)`, 2200),
 });
 
 // ===== 設定(ツール・色・太さ・消しゴム・パレット表示)の保存 =====
@@ -299,6 +301,15 @@ function showSwipeHint(dir, ready) {
 $('btn-prev').addEventListener('click', () => { if (pageIndex > 0) turnPage(-1); });
 $('btn-next').addEventListener('click', () => turnPage(1));
 
+// 設定(歯車)
+const settingsDialog = $('settings-dialog');
+$('btn-settings').addEventListener('click', () => {
+  $('set-scribble').checked = settings.scribble;
+  settingsDialog.showModal();
+});
+$('settings-close').addEventListener('click', () => settingsDialog.close());
+$('set-scribble').addEventListener('change', (e) => { settings.scribble = e.target.checked; applySettings(); });
+
 // ページメニュー(ページ番号をタップ): 背景・追加・削除
 const pageDialog = $('page-dialog');
 $('page-label').addEventListener('click', () => { updatePageUI(); pageDialog.showModal(); });
@@ -422,6 +433,7 @@ function applySettings() {
   editor.setColor(settings.color);
   editor.setWidth(settings.width);
   editor.setEraser(settings.eraserMode, settings.eraserSize);
+  editor.setScribbleErase(settings.scribble);
   $('tool-pen').classList.toggle('active', pen);
   $('tool-eraser').classList.toggle('active', !pen);
   // ペンの時は色・太さ、消しゴムの時は消し方・大きさを出す
