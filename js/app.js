@@ -1,7 +1,7 @@
 // 画面の切り替え・ノート一覧・ツールバー・自動保存
 import * as db from './db.js';
 import { Editor } from './editor.js';
-import { renderPageCanvas } from './renderer.js';
+import { renderPageCanvas, pageSize, STRIDE } from './renderer.js';
 import { makePdf } from './pdf.js';
 import { loadPages, noteToBackup, allNotesBackup, importBackup, makeThumb } from './backup.js';
 import * as sync from './sync.js';
@@ -211,6 +211,7 @@ function updatePageUI() {
   $('btn-next').classList.toggle('add', last);
   $('page-dialog-title').textContent = `${pageIndex + 1} / ${note.pages.length} ページ`;
   for (const b of $('bg-group').children) b.classList.toggle('active', b.dataset.bg === (page.bg || 'blank'));
+  for (const b of $('orient-group').children) b.classList.toggle('active', b.dataset.orient === (page.orient || 'portrait'));
 }
 
 // 一覧へ戻る。変更があれば1ページ目のサムネイルを作り直す
@@ -261,7 +262,7 @@ async function addPage(at) {
   pageBusy = true;
   try {
     await flush();
-    const p = db.newPage(note.id, page.bg); // 背景は今のページを引き継ぐ
+    const p = db.newPage(note.id, page.bg, page.orient || 'portrait'); // 背景と向きは今のページを引き継ぐ
     note.pages.splice(at, 0, p.id);
     note.updated = Date.now();
     await db.save({ note, pages: [p] });
@@ -305,6 +306,33 @@ $('page-close').addEventListener('click', () => pageDialog.close());
 for (const b of $('bg-group').children) {
   b.addEventListener('click', () => { editor.setBackground(b.dataset.bg); updatePageUI(); });
 }
+for (const b of $('orient-group').children) {
+  b.addEventListener('click', () => {
+    const orient = b.dataset.orient;
+    if ((page.orient || 'portrait') === orient) return;
+    // 新しい向きでページからはみ出る線があれば確認する(データは消さないので、向きを戻せばまた見える)
+    const size = pageSize({ orient });
+    if (strokesOutside(page, size.w, size.h)) {
+      const ok = confirm('ページからはみ出す部分の線は表示されなくなります。\n(線は消えないので、向きを戻せばまた表示されます)\n向きを変えますか?');
+      if (!ok) return;
+    }
+    editor.setOrientation(orient);
+    changedSinceOpen = true; // 1ページ目ならサムネイルも作り直す
+    updatePageUI();
+  });
+}
+
+// ページの範囲(幅 w × 高さ h)の外に点がある線があるか
+function strokesOutside(p, w, h) {
+  for (const s of p.strokes) {
+    const pts = s.pts;
+    for (let i = 0; i < pts.length; i += STRIDE) {
+      if (pts[i] > w || pts[i + 1] > h) return true;
+    }
+  }
+  return false;
+}
+
 $('btn-add-page').addEventListener('click', () => { pageDialog.close(); addPage(pageIndex + 1); });
 $('btn-add-page-before').addEventListener('click', () => { pageDialog.close(); addPage(pageIndex); });
 

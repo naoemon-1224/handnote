@@ -45,8 +45,9 @@ export function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-export function newPage(noteId, bg = 'blank') {
-  return { id: uid(), noteId, bg, strokes: [] };
+// orient: 'portrait'(縦)/ 'landscape'(横)
+export function newPage(noteId, bg = 'blank', orient = 'portrait') {
+  return { id: uid(), noteId, bg, orient, strokes: [] };
 }
 
 // ノート一覧(更新日の新しい順)

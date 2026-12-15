@@ -39,6 +39,7 @@ export async function noteToBackup(note, pages) {
     pages: pages.map((p) => ({
       id: p.id,
       bg: p.bg,
+      orient: p.orient || 'portrait',
       strokes: p.strokes.map((s) => ({ c: s.c, w: s.w, pts: packPts(s.pts) })),
     })),
   };
@@ -81,6 +82,7 @@ export async function importBackup(data) {
       id: p.id,
       noteId: src.id,
       bg: p.bg || 'blank',
+      orient: p.orient === 'landscape' ? 'landscape' : 'portrait',
       strokes: p.strokes.map((s) => ({ c: s.c, w: s.w, pts: new Float32Array(s.pts) })),
     }));
     const note = {

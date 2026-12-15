@@ -6,7 +6,7 @@
 // どちらも「画面サイズ × devicePixelRatio」の大きさ。ズームしてもキャンバスは大きくならないので
 // メモリ使用量は一定(iPad 第9世代の縦向きで 1枚 約14MB)。
 
-import { PAGE_W, PAGE_H, STRIDE, drawStroke, drawPage } from './renderer.js';
+import { STRIDE, drawStroke, drawPage, pageSize } from './renderer.js';
 
 const MAX_DPR = 2;              // 高解像度化の上限(3倍以上の端末でもメモリを使いすぎない)
 const MARGIN = 16;              // ページの周りの余白(CSS px)
@@ -75,8 +75,12 @@ export class Editor {
 
   setPage(page) {
     this.endPen();
+    const oldSize = this.size;
     this.page = page;
-    this.view.y = MARGIN; // 別のページに移ったらページの上端から表示する(拡大率はそのまま)
+    this.size = pageSize(page);
+    this.view.y = MARGIN;
+    // 向きの違うページに移った時は、ページ幅に合わせ直す
+    if (oldSize && oldSize.w !== this.size.w && this.w) this.fitWidth(); // 別のページに移ったらページの上端から表示する(拡大率はそのまま)
     if (!this.histories.has(page.id)) this.histories.set(page.id, { undo: [], redo: [] });
     this.clampView();
     this.render();
@@ -92,6 +96,15 @@ export class Editor {
   setColor(c) { this.color = c; }
   setWidth(w) { this.width = w; }
   setEraser(mode, radius) { this.eraserMode = mode; this.eraserRadius = radius; this.schedule(); }
+
+  // ページの向きを変える('portrait' / 'landscape')。線の座標はそのまま
+  setOrientation(orient) {
+    this.page.orient = orient;
+    this.size = pageSize(this.page);
+    if (this.w) { this.fitWidth(); this.clampView(); }
+    this.render();
+    this.onChange();
+  }
 
   setBackground(bg) {
     this.page.bg = bg;
@@ -128,19 +141,24 @@ export class Editor {
 
   // ページ幅を画面幅に合わせる
   fitWidth() {
-    const s = (this.w - MARGIN * 2) / PAGE_W;
-    this.view = { s, x: (this.w - PAGE_W * s) / 2, y: MARGIN };
+    const pw = this.pageDims().w; // 横向きのページは横幅が広いぶん、小さめに表示される
+    const s = (this.w - MARGIN * 2) / pw;
+    this.view = { s, x: (this.w - pw * s) / 2, y: MARGIN };
   }
 
-  minScale() { return Math.min((this.w - MARGIN * 2) / PAGE_W, (this.h - MARGIN * 2) / PAGE_H); }
-  maxScale() { return ((this.w - MARGIN * 2) / PAGE_W) * 5; }
+  // 表示中のページの幅・高さ(ページ座標)
+  pageDims() { return this.size || pageSize(this.page); }
+
+  minScale() { const d = this.pageDims(); return Math.min((this.w - MARGIN * 2) / d.w, (this.h - MARGIN * 2) / d.h); }
+  maxScale() { return ((this.w - MARGIN * 2) / this.pageDims().w) * 5; }
 
   // ページが画面外に行きすぎないように位置を制限する
   clampView() {
     if (!this.w) return;
     const v = this.view;
     v.s = Math.min(this.maxScale(), Math.max(this.minScale(), v.s));
-    const pw = PAGE_W * v.s, ph = PAGE_H * v.s;
+    const d = this.pageDims();
+    const pw = d.w * v.s, ph = d.h * v.s;
     if (pw + MARGIN * 2 <= this.w) v.x = (this.w - pw) / 2;
     else v.x = Math.min(MARGIN, Math.max(this.w - pw - MARGIN, v.x));
     if (ph + MARGIN * 2 <= this.h) v.y = (this.h - ph) / 2;
@@ -176,7 +194,7 @@ export class Editor {
     // ページの縁取り
     ctx.lineWidth = 1 / this.view.s;
     ctx.strokeStyle = '#c4c4cc';
-    ctx.strokeRect(0, 0, PAGE_W, PAGE_H);
+    ctx.strokeRect(0, 0, this.size.w, this.size.h);
 
     this.base.style.transform = '';
     this.renderedView = { ...this.view };
@@ -190,7 +208,7 @@ export class Editor {
     this.applyView(ctx);
     ctx.save();
     ctx.beginPath();
-    ctx.rect(0, 0, PAGE_W, PAGE_H);
+    ctx.rect(0, 0, this.size.w, this.size.h);
     ctx.clip();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';

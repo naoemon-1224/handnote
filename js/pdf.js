@@ -6,11 +6,9 @@
 // ここでは同じ名前のメソッドを持つ「PDF用の ctx もどき」を用意し、それを渡して PDF の命令列を作る。
 // こうすると画面表示と PDF の見た目が同じ処理から作られるのでズレない。
 
-import { PAGE_W, PAGE_H, drawPage } from './renderer.js';
+import { PAGE_W, drawPage, pageSize } from './renderer.js';
 
 const PT_PER_UNIT = 595.28 / PAGE_W; // A4 幅 595.28pt をページ幅 1000 に対応させる
-const MEDIA_W = PAGE_W * PT_PER_UNIT;
-const MEDIA_H = PAGE_H * PT_PER_UNIT;
 
 // 数値を PDF 用の短い文字列に(小数2桁)
 function num(n) {
@@ -117,6 +115,9 @@ export async function makePdf(pages, title = '') {
 
   for (let i = 0; i < pages.length; i++) {
     const ctx = new PdfContext();
+    // 用紙サイズはページの向きに合わせる(縦: A4縦 / 横: A4横)
+    const size = pageSize(pages[i]);
+    const MEDIA_W = size.w * PT_PER_UNIT, MEDIA_H = size.h * PT_PER_UNIT;
     // ページ座標(左上原点・下向き)→ PDF 座標(左下原点・上向き)
     // (倍率は小数2桁に丸めるとずれるので、ここだけ桁数を多く書く)
     const k = PT_PER_UNIT.toFixed(6);

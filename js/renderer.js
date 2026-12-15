@@ -4,6 +4,13 @@
 export const PAGE_W = 1000;
 export const PAGE_H = 1414;
 
+// ページの大きさ(向きを反映)。page.orient === 'landscape' なら横向き(1414 × 1000)。
+// 古いデータには orient が無いので、無ければ縦向きとして扱う。
+// 単位は縦でも横でも同じなので、向きを変えても線の大きさ・位置は変わらない。
+export function pageSize(page) {
+  return page && page.orient === 'landscape' ? { w: PAGE_H, h: PAGE_W } : { w: PAGE_W, h: PAGE_H };
+}
+
 // 点データは Float32Array / 配列に [x, y, 筆圧, 時刻(ms, ストローク開始から)] の4つずつ並べる
 export const STRIDE = 4;
 
@@ -77,7 +84,8 @@ export function drawStroke(ctx, s, from = 1, withTail = true) {
 }
 
 // ページの背景(白地 + 罫線/方眼)を描く。ctx はページ座標に変換済みであること
-export function drawBackground(ctx, bg) {
+export function drawBackground(ctx, bg, size = { w: PAGE_W, h: PAGE_H }) {
+  const PAGE_W = size.w, PAGE_H = size.h; // このページの幅・高さ
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, PAGE_W, PAGE_H);
   if (bg === 'lined' || bg === 'grid') {
@@ -98,10 +106,11 @@ export function drawBackground(ctx, bg) {
 
 // ページ全体(背景 + 全ストローク)を描く。ctx はページ座標に変換済みであること
 export function drawPage(ctx, page) {
-  drawBackground(ctx, page.bg);
+  const size = pageSize(page);
+  drawBackground(ctx, page.bg, size);
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, 0, PAGE_W, PAGE_H);
+  ctx.rect(0, 0, size.w, size.h);
   ctx.clip(); // ページ外にはみ出た線は表示しない
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -110,11 +119,13 @@ export function drawPage(ctx, page) {
 }
 
 // ページを指定幅の画像(canvas)にする。サムネイルや書き出しに使う
+// widthPx は「縦向きの時の幅」。横向きのページは長い辺が同じくらいになるよう、同じ倍率で描く
 export function renderPageCanvas(page, widthPx) {
+  const size = pageSize(page);
   const scale = widthPx / PAGE_W;
   const c = document.createElement('canvas');
-  c.width = Math.round(PAGE_W * scale);
-  c.height = Math.round(PAGE_H * scale);
+  c.width = Math.round(size.w * scale);
+  c.height = Math.round(size.h * scale);
   const ctx = c.getContext('2d');
   ctx.scale(scale, scale);
   drawPage(ctx, page);
