@@ -321,3 +321,12 @@ button:disabled { opacity: .4; }
 .hidden-note { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
 .hidden-note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #drive-status { overflow-wrap: anywhere; }
+
+/* Drive の保存状態(雲のボタン)。右下の点の色で状態を表す */
+.cloud { position: relative; }
+.cloud i { position: absolute; right: 6px; bottom: 7px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid #fff; background: #2e9b57; }
+.cloud.pending i { background: #9a9aa2; }
+.cloud.saving i { background: #1e56c8; }
+.cloud.expired i, .cloud.conflict i { background: #ee7a10; }
+.cloud.error i { background: #d0302a; }
+.header-buttons button.warn { border-color: #ee7a10; color: #b35500; }

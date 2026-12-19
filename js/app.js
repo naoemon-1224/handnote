@@ -9,6 +9,7 @@ import { FloatingPalette } from './palette.js';
 import { GOOGLE_CLIENT_ID } from './config.js';
 import * as auth from './google-auth.js';
 import * as drive from './drive-sync.js';
+import * as auto from './drive-auto.js';
 
 // ペンの色と太さ(太さはページ座標の単位。ページ幅=1000)
 const COLORS = [
@@ -42,6 +43,7 @@ const DEFAULT_SETTINGS = {
   eraserSize: ERASER_SIZES[1].value,
   dock: 'bottom',   // 道具パレットの位置(上下左右の辺 / 四隅 = たたんだ状態)
   scribble: true,   // こすって消す
+  driveAuto: true,  // Drive への自動保存(ログインしている時だけ働く)
 };
 const LS_SETTINGS = 'handnote.settings';
 const LS_LAST = 'handnote.last';
@@ -113,6 +115,7 @@ async function flush() {
   page.updated = note.updated; // 変わったページだけを Drive へ送るための印
   try {
     await db.save({ note, pages: [page] });
+    auto.noteChanged();
   } catch (err) {
     dirty = true;
     console.error(err);
@@ -121,7 +124,7 @@ async function flush() {
 }
 
 // アプリが裏に回る/閉じられる時は即保存(iPad ではそのまま終了されることがある)
-document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) flush().then(auto.saveSoon); });
 window.addEventListener('pagehide', flush);
 
 // ===== ノート一覧画面 =====
@@ -167,13 +170,14 @@ async function showList() {
     rename.textContent = '名前変更';
     rename.addEventListener('click', async () => {
       const t = prompt('ノートの名前', n.title);
-      if (t && t.trim()) { n.title = t.trim(); n.updated = Date.now(); await db.save({ note: n }); showList(); }
+      if (t && t.trim()) { n.title = t.trim(); n.updated = Date.now(); await db.save({ note: n }); auto.noteChanged(); showList(); }
     });
     const del = document.createElement('button');
     del.textContent = '削除';
     del.addEventListener('click', async () => {
       if (!confirm(`「${n.title}」をこの端末から削除しますか?\nDriveに保存していない内容は元に戻せません。`)) return;
       await db.deleteNote(n);
+      auto.refresh();
       showList();
     });
     actions.append(rename, del);
@@ -192,6 +196,7 @@ function formatDate(t) {
 $('btn-new-note').addEventListener('click', async () => {
   const d = new Date();
   const n = await db.createNote(`ノート ${d.getMonth() + 1}/${d.getDate()}`);
+  auto.noteChanged();
   openNote(n.id);
 });
 
@@ -260,6 +265,7 @@ async function closeNote() {
   page = null;
   editor.clearHistories();
   showList();
+  auto.saveSoon(); // 閉じたので、競合していた場合の整理もここでできる
 }
 
 $('btn-back').addEventListener('click', closeNote);
@@ -272,6 +278,7 @@ $('note-title').addEventListener('click', async () => {
     $('note-title-text').textContent = note.title;
     note.updated = Date.now();
     await db.save({ note });
+    auto.noteChanged();
   }
 });
 
@@ -288,6 +295,7 @@ async function addPage(at) {
     note.pages.splice(at, 0, p.id);
     note.updated = Date.now();
     await db.save({ note, pages: [p] });
+    auto.noteChanged();
     changedSinceOpen = true;
     await goToPage(at);
     toast(`${at + 1}ページ目に新しいページを追加しました`, 1800);
@@ -377,6 +385,7 @@ $('btn-del-page').addEventListener('click', async () => {
   note.pages.splice(pageIndex, 1);
   note.updated = Date.now();
   await db.deletePage(note, id);
+  auto.noteChanged();
   editor.histories.delete(id);
   changedSinceOpen = true;
   page = null;
@@ -607,6 +616,7 @@ function formatSize(n) {
 
 // ===== Googleドライブ(一覧画面) =====
 const driveDialog = $('drive-dialog');
+let driveBusy = false; // 手動の保存・読み込みの最中か
 
 function renderDrive() {
   const s = auth.getAuthState();
@@ -626,8 +636,8 @@ function renderDrive() {
   login.hidden = s.status === 'signedIn';
   login.disabled = ['unconfigured', 'loading', 'waiting'].includes(s.status);
   $('drive-logout').hidden = !s.account;
-  $('drive-actions').hidden = s.status !== 'signedIn' && !drive.isRunning() && !$('drive-status').textContent;
-  $('drive-save').disabled = $('drive-load').disabled = s.status !== 'signedIn' || drive.isRunning();
+  $('drive-actions').hidden = s.status !== 'signedIn' && !driveBusy && !$('drive-status').textContent;
+  $('drive-save').disabled = $('drive-load').disabled = s.status !== 'signedIn' || driveBusy;
   // うまくいかない時の切り分け用
   const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   $('drive-env').textContent = `開き方: ${standalone ? 'ホーム画面のアプリ' : 'ブラウザ'} / 状態: ${s.status}`;
@@ -635,6 +645,7 @@ function renderDrive() {
 auth.onAuthChange(() => { renderDrive(); renderDriveData(); });
 $('btn-drive').addEventListener('click', () => {
   auth.prepare();
+  $('drive-auto').checked = settings.driveAuto;
   setStatus($('drive-status'), '');
   renderDrive();
   renderDriveData();
@@ -642,7 +653,7 @@ $('btn-drive').addEventListener('click', () => {
 });
 $('drive-close').addEventListener('click', () => driveDialog.close());
 // 同期中はダイアログを閉じさせない(同期中のノートを編集できてしまうのを防ぐ)
-driveDialog.addEventListener('cancel', (e) => { if (drive.isRunning()) e.preventDefault(); });
+driveDialog.addEventListener('cancel', (e) => { if (driveBusy) e.preventDefault(); });
 
 // 未保存の数と、この端末で削除したノートの一覧
 async function renderDriveData() {
@@ -668,13 +679,16 @@ async function renderDriveData() {
 
 // 保存・読み込みの共通処理
 async function driveRun(job) {
-  if (drive.isRunning()) return;
+  if (driveBusy) return;
+  driveBusy = true;
   const status = $('drive-status');
   const lock = (on) => {
     for (const b of driveDialog.querySelectorAll('button')) if (b.id !== 'drive-login') b.disabled = on;
   };
   lock(true);
   try {
+    if (drive.isRunning()) setStatus(status, '自動保存が終わるのを待っています…');
+    await drive.whenIdle();
     await job(status);
   } catch (err) {
     console.error(err);
@@ -683,8 +697,10 @@ async function driveRun(job) {
   }
   await showList();
   await renderDriveData();
+  driveBusy = false;
   lock(false);
   renderDrive();
+  auto.refresh();
 }
 
 function driveSummary(t) {
@@ -715,6 +731,52 @@ $('drive-load').addEventListener('click', () => driveRun(async (status) => {
 // ポップアップを止められないよう、タップ処理の中で直接呼ぶ(前に await を入れない)
 $('drive-login').addEventListener('click', () => auth.requestLogin());
 $('drive-logout').addEventListener('click', () => auth.logout());
+
+// ===== Drive への自動保存 =====
+const CLOUD_TEXT = {
+  saved: () => 'Driveに保存済みです',
+  pending: (s) => `Driveに未保存 ${s.unsaved}冊(まもなく自動で保存します)`,
+  saving: () => 'Driveに保存しています…',
+  expired: (s) => `Driveに未保存 ${s.unsaved}冊。タップすると再接続して保存します`,
+  conflict: () => 'このノートはDrive側でも変更されています。一覧に戻ると、新しい方を残して、古い方を競合コピーにします',
+  error: (s) => `Driveに保存できませんでした(自動でやり直します)\n${s.message}`,
+};
+auto.initAutoSave({
+  // 開いているノートは、裏で中身を入れ替えない
+  canReplace: (id) => !note || note.id !== id,
+  onState: (s) => {
+    const btn = $('btn-cloud');
+    btn.hidden = s.kind === 'off';
+    btn.className = 'cloud ' + s.kind;
+    btn.title = s.kind === 'off' ? '' : CLOUD_TEXT[s.kind](s);
+    $('btn-drive').textContent = s.kind !== 'off' && s.unsaved ? `Googleドライブ(未保存 ${s.unsaved})` : 'Googleドライブ';
+    $('btn-drive').classList.toggle('warn', s.kind === 'expired' || s.kind === 'error');
+  },
+  onDone: async (t) => {
+    if (t.conflicts) toast('両方で変更されていたので、古い方を「競合コピー」として残しました', 5000);
+    // 入れ替わった直後に開かれていた場合は、新しい内容で開き直す
+    if (note && t.replaced.includes(note.id)) { dirty = false; await openNote(note.id, pageIndex); }
+    else if (!note && (t.conflicts || t.loaded)) await showList();
+    if (driveDialog.open && !driveBusy) await renderDriveData();
+  },
+});
+// 雲のボタン: 接続が切れている時は再接続(タップ処理の中で直接呼ぶ)、それ以外は状態を表示
+$('btn-cloud').addEventListener('click', () => {
+  const s = auto.getAutoState();
+  if (s.kind === 'expired') auth.requestLogin();
+  if (s.kind !== 'off') toast(s.kind === 'expired' ? '再接続しています…' : CLOUD_TEXT[s.kind](s), 3500);
+});
+// ダイアログの外で再接続に失敗した時は、理由を知らせる
+let lastAuthMessage = '';
+auth.onAuthChange((s) => {
+  if (s.message && s.message !== lastAuthMessage && !driveDialog.open) toast(s.message, 5000);
+  lastAuthMessage = s.message;
+});
+$('drive-auto').addEventListener('change', (e) => {
+  settings.driveAuto = e.target.checked;
+  saveSettings();
+  auto.setAutoSave(settings.driveAuto);
+});
 
 // ===== PC同期ダイアログ(一覧画面) =====
 const syncDialog = $('sync-dialog');
@@ -794,6 +856,7 @@ $('restore-file').addEventListener('change', async (e) => {
     report('読み込み中…');
     await flush();
     const r = await importBackup(JSON.parse(await file.text()));
+    auto.noteChanged();
     report(`読み込みました: 追加 ${r.added}・更新 ${r.updated}・変更なし ${r.skipped}`);
     if (note) await openNote(note.id, pageIndex); // 開いているノートが更新された場合に備えて開き直す
     else showList();
@@ -824,6 +887,7 @@ async function start() {
   buildToolbar();
   applySettings();
   auth.initAuth(GOOGLE_CLIENT_ID);
+  auto.setAutoSave(settings.driveAuto);
 
   // ストレージを「永続」扱いにしてもらう(ブラウザによる自動削除を避ける)
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

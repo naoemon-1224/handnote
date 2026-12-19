@@ -112,6 +112,11 @@ export async function updateMeta(id, meta) {
   return data;
 }
 
+// 完全に削除する(自動保存で置き換わった古いページ用。ゴミ箱を経由しない)
+export async function remove(id) {
+  await request(`${API}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
 export async function trash(id) {
   return updateMeta(id, { trashed: true });
 }

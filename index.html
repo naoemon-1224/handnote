@@ -66,6 +66,10 @@
         </button>
       </div>
       <div class="pill">
+        <button id="btn-cloud" class="cloud" hidden>
+          <svg viewBox="0 0 24 24"><path d="M19 10.2A7 7 0 005.6 8.6 5.5 5.5 0 006.5 19.5H18.5a4.7 4.7 0 00.5-9.3zM18.5 17.5h-12a3.5 3.5 0 01-.2-7l.8-.1.3-.7a5 5 0 019.7 1.6l.1.9h1.3a2.7 2.7 0 010 5.3z"/></svg>
+          <i></i>
+        </button>
         <button id="btn-settings" title="設定">
           <svg viewBox="0 0 24 24"><path d="M13.7 2l.5 2.6a8 8 0 012 1.1l2.5-.9 1.7 3-2 1.7a8 8 0 010 2.3l2 1.7-1.7 3-2.5-.9a8 8 0 01-2 1.1l-.5 2.6h-3.4l-.5-2.6a8 8 0 01-2-1.1l-2.5.9-1.7-3 2-1.7a8 8 0 010-2.3l-2-1.7 1.7-3 2.5.9a8 8 0 012-1.1l.5-2.6zM12 8.5a3.5 3.5 0 100 7 3.5 3.5 0 000-7z"/></svg>
         </button>
@@ -193,6 +197,7 @@
         <p class="menu-label">この端末で削除したノート(Driveに残っています)</p>
         <div id="drive-hidden-list"></div>
       </div>
+      <label class="check"><input type="checkbox" id="drive-auto"> 編集したら自動でDriveに保存する</label>
       <p class="menu-note">Driveの「handnote」フォルダに保存します。両方で変更したノートは新しい方を使い、古い方も「競合コピー」として残します。</p>
     </div>
     <p id="drive-env" class="menu-note"></p>

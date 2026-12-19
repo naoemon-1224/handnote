@@ -26,7 +26,13 @@ const ROOT_NAME = 'handnote';
 const PARALLEL = 4; // ページの送受信を同時に行う数
 
 let running = false;
+let idleWaiters = [];
 export const isRunning = () => running;
+
+// 実行中の同期が終わるまで待つ
+export async function whenIdle() {
+  while (running) await new Promise((r) => idleWaiters.push(r));
+}
 
 function accountId() {
   const { account } = getAuthState();
@@ -122,7 +128,7 @@ async function rootFolder(account) {
 }
 
 // remote は、直前に比較した note.json の情報(無ければ null)
-async function upload(noteId, rec, remote, getRoot) {
+async function upload(noteId, rec, remote, getRoot, discard) {
   const snap = await db.readSnapshot(noteId);
   if (!snap) return;
   const { note, pages } = snap;
@@ -177,12 +183,13 @@ async function upload(noteId, rec, remote, getRoot) {
   await db.putSyncRecord({
     ...newRecord(rec.account, noteId), title: note.title,
     folderId: rec.folderId, fileId: file.id, rev, localUpdated: note.updated, pages: sent,
+    hidden: !(await db.getNote(noteId)), // 送っている間に端末で削除された場合
   });
 
   // 4. 後片付け。失敗しても保存自体は済んでいるので無視する
   const used = new Set(Object.values(sent).map((p) => p.fileId));
   const unused = Object.values(before).map((p) => p.fileId).filter((id) => !used.has(id));
-  await parallel(unused, (id) => api.trash(id).catch(() => {}));
+  await parallel(unused, (id) => discard(id).catch(() => {}));
   if (rec.title !== note.title) await api.updateMeta(rec.folderId, { name: note.title }).catch(() => {});
 }
 
@@ -235,13 +242,15 @@ function conflictCopy({ note, pages }) {
   };
 }
 
-// 両方で変更されたノートを解決する。戻り値は { rec, localWins }
-async function resolveConflict(local, rec, remote) {
+// 両方で変更されたノートを解決する。戻り値は { rec, localWins }(今は入れ替えられない場合は null)
+async function resolveConflict(local, rec, remote, canReplace) {
+  if (!canReplace(local.id)) return null;
   const remoteNote = await readRemoteNote(remote);
   const mine = await db.readSnapshot(local.id);
   if (!mine || mine.pages.some((p) => !p)) throw new Error('読み込めないページがあります。ノートを開いて確認してください');
   const theirs = await fetchNote(remoteNote, rec);
   const expect = { id: local.id, updated: local.updated };
+  if (!canReplace(local.id)) return null; // 受信している間に開かれた
 
   if (local.updated >= remoteNote.updated) {
     // この端末の方が新しい: Drive の内容をコピーとして残す。この端末の内容は次の保存で送られる
@@ -257,6 +266,7 @@ async function resolveConflict(local, rec, remote) {
   const copy = conflictCopy(mine);
   copy.note.thumb = await makeThumb(copy.pages[0]);
   const next = syncedRecord(rec.account, theirs.note, theirs.pages, remote, remoteNote);
+  if (!canReplace(local.id)) return null;
   await db.putNotes([copy, theirs], { rec: next, expect });
   return { rec: next, localWins: false };
 }
@@ -264,14 +274,17 @@ async function resolveConflict(local, rec, remote) {
 // ===== 1ノートの同期 =====
 
 /**
- * @param mode 'save'(Driveに保存)/ 'load'(Driveから読み込み)
+ * @param mode 'save'(Driveに保存)/ 'load'(Driveから読み込み)/ 'auto'(自動保存)
  * 結果は total に足す
  */
 async function syncNote(mode, noteId, ctx) {
-  const { account, recs, remotes, getRoot, total } = ctx;
+  const { account, recs, remotes, getRoot, total, canReplace } = ctx;
+  const saving = mode !== 'load';
+  // 置き換わった古いページ: 手動保存ではゴミ箱へ。自動保存は回数が多く、ゴミ箱が容量を使い続けるので完全に消す
+  const discard = mode === 'auto' ? api.remove : api.trash;
   const local = await db.getNote(noteId);
   let rec = recs.get(noteId) || newRecord(account, noteId);
-  if (!local && (mode === 'save' || rec.hidden)) return;
+  if (!local && (saving || rec.hidden)) return;
   let remote = await findRemote(remotes, rec, noteId);
   // 保存した直後は一覧が古いことがある。変わって見える時は直接確かめて、競合の誤判定を防ぐ
   if (remote && rec.rev && remote.appProperties.rev !== rec.rev) remote = await api.getFile(remote.id);
@@ -294,7 +307,7 @@ async function syncNote(mode, noteId, ctx) {
   }
 
   if (!remote) { // この端末にだけある
-    if (mode === 'save') { await upload(noteId, rec, null, getRoot); total.saved++; }
+    if (saving) { await upload(noteId, rec, null, getRoot, discard); total.saved++; }
     return;
   }
 
@@ -313,15 +326,16 @@ async function syncNote(mode, noteId, ctx) {
   if (!localChanged && !remoteChanged) { total.same++; return; }
 
   if (localChanged && remoteChanged) {
-    const r = await resolveConflict(local, rec, remote);
+    const r = await resolveConflict(local, rec, remote, canReplace);
+    if (!r) { total.blocked++; return; }
     total.conflicts++;
     if (r.localWins) {
-      if (mode === 'save') { await upload(noteId, r.rec, remote, getRoot); total.saved++; } else total.waiting++;
-    } else total.loaded++;
+      if (saving) { await upload(noteId, r.rec, remote, getRoot, api.trash); total.saved++; } else total.waiting++;
+    } else { total.loaded++; total.replaced.push(noteId); }
     return;
   }
   if (localChanged) {
-    if (mode === 'save') { await upload(noteId, rec, remote, getRoot); total.saved++; } else total.waiting++;
+    if (saving) { await upload(noteId, rec, remote, getRoot, discard); total.saved++; } else total.waiting++;
     return;
   }
   // Drive だけが新しい
@@ -339,20 +353,22 @@ async function download(local, rec, remote, account) {
 
 // ===== 外から呼ぶもの =====
 
-async function run(mode, onProgress, onlyId = null) {
+async function run(mode, onProgress, { onlyId = null, canReplace = () => true } = {}) {
   if (running) throw new Error('同期中です。終わるまでお待ちください');
   running = true;
+  // blocked: 開いているため競合を整理できなかった数  replaced: Drive の内容に入れ替わったノート
   // saved/loaded: 保存・読み込みした数  same: 変更なし  waiting: 未保存のまま  newer: Drive の方が新しい
-  const total = { saved: 0, loaded: 0, same: 0, waiting: 0, newer: 0, conflicts: 0, errors: [] };
+  const total = { saved: 0, loaded: 0, same: 0, waiting: 0, newer: 0, conflicts: 0, errors: [], blocked: 0, replaced: [] };
   try {
     const account = accountId();
     const remotes = await listRemote();
     let root = null;
-    const ctx = { account, remotes, total, recs: await loadRecords(account), getRoot: () => (root = root || rootFolder(account)) };
+    const ctx = { account, remotes, total, canReplace, recs: await loadRecords(account), getRoot: () => (root = root || rootFolder(account)) };
     const done = new Set();
     // 保存では、途中でできた競合コピーも続けて送る
     for (;;) {
-      const notes = new Map((await db.listNotes()).map((n) => [n.id, n.title]));
+      const list = await db.listNotes();
+      const notes = new Map(list.filter((n) => mode !== 'auto' || isLocalChanged(n, ctx.recs.get(n.id))).map((n) => [n.id, n.title]));
       if (mode === 'load') for (const [id, f] of remotes) if (!notes.has(id)) notes.set(id, f.description || '');
       const ids = (onlyId ? [onlyId] : [...notes.keys()]).filter((id) => !done.has(id));
       if (!ids.length || (mode === 'load' && done.size)) break;
@@ -372,10 +388,15 @@ async function run(mode, onProgress, onlyId = null) {
     return total;
   } finally {
     running = false;
+    const waiters = idleWaiters;
+    idleWaiters = [];
+    waiters.forEach((r) => r());
   }
 }
 
 export const saveAll = (onProgress = () => {}) => run('save', onProgress);
+// 未保存のノートだけを送る。canReplace(ノートID) が false のノートは、競合していても触らない
+export const autoSave = (canReplace) => run('auto', () => {}, { canReplace });
 export const loadAll = (onProgress = () => {}) => run('load', onProgress);
 
 // この端末で削除したノートを Drive から戻す
@@ -384,7 +405,7 @@ export async function restore(noteId) {
   if (!rec) throw new Error('記録が見つかりません');
   await db.putSyncRecord({ ...rec, hidden: false });
   try {
-    const total = await run('load', () => {}, noteId);
+    const total = await run('load', () => {}, { onlyId: noteId });
     if (total.errors.length) throw new Error(total.errors[0]);
     if (!total.loaded) throw new Error('Driveに見つかりませんでした');
   } catch (err) {
