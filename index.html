@@ -22,6 +22,7 @@
       <h1>手書きノート</h1>
       <div class="header-buttons">
         <button id="btn-import" title="JSONのバックアップからノートを読み込む">読み込み</button>
+        <button id="btn-drive">Googleドライブ</button>
         <button id="btn-sync">PC同期</button>
         <button id="btn-new-note" class="primary">＋ 新規ノート</button>
       </div>
@@ -172,6 +173,20 @@
       <button id="export-share" class="primary" hidden>共有・保存する</button>
       <button id="export-close">閉じる</button>
     </div>
+  </dialog>
+
+  <!-- ===== Googleドライブ(一覧画面) ===== -->
+  <dialog id="drive-dialog">
+    <h2>Googleドライブ</h2>
+    <p id="drive-state" class="drive-state"></p>
+    <p id="drive-message" class="status error"></p>
+    <div class="dlg-grid one">
+      <button id="drive-login" class="primary">Googleでログイン</button>
+      <button id="drive-logout">ログアウト</button>
+    </div>
+    <p class="menu-note">今はログインの確認だけができる版です。ノートはまだドライブに保存されません。</p>
+    <p id="drive-env" class="menu-note"></p>
+    <div class="dlg-footer"><button id="drive-close">閉じる</button></div>
   </dialog>
 
   <!-- ===== PC同期ダイアログ(一覧画面) ===== -->

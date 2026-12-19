@@ -39,6 +39,8 @@ js/db.js                IndexedDB への保存・読込
 js/pdf.js               PDF 書き出し(ライブラリなし。線をベクターのまま PDF にする)
 js/backup.js            バックアップ(JSON)の作成・復元
 js/scribble.js          こすって消す(スクリブル消去)の判定。しきい値は先頭の SCRIBBLE にまとめてある
+js/config.js            Google 連携の設定値(公開される。シークレットは書かない)
+js/google-auth.js       Google ログイン(今はログイン確認のみ)
 js/palette.js           フローティング式の道具パレット(移動・吸着・折りたたみ)
 js/sync.js              PC の同期サーバーとの通信
 server/handnote_server.py  PC 側の同期サーバー(Python 標準ライブラリのみ)

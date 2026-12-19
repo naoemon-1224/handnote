@@ -6,6 +6,8 @@ import { makePdf } from './pdf.js';
 import { loadPages, noteToBackup, allNotesBackup, importBackup, makeThumb } from './backup.js';
 import * as sync from './sync.js';
 import { FloatingPalette } from './palette.js';
+import { GOOGLE_CLIENT_ID } from './config.js';
+import * as auth from './google-auth.js';
 
 // ペンの色と太さ(太さはページ座標の単位。ページ幅=1000)
 const COLORS = [
@@ -601,6 +603,38 @@ function formatSize(n) {
   return n < 1024 * 1024 ? Math.ceil(n / 1024) + 'KB' : (n / 1024 / 1024).toFixed(1) + 'MB';
 }
 
+// ===== Googleドライブ(一覧画面) =====
+const driveDialog = $('drive-dialog');
+
+function renderDrive() {
+  const s = auth.getAuthState();
+  const who = s.account ? `${s.account.name || ''}\n${s.account.email || ''}`.trim() : '';
+  $('drive-state').textContent = {
+    unconfigured: '設定がまだです。js/config.js の GOOGLE_CLIENT_ID に値を入れてください。',
+    loading: 'Googleの準備をしています…',
+    unavailable: 'Googleにつながりません(オフラインの可能性があります)。ノートは今まで通り使えます。',
+    waiting: 'ログイン画面の完了を待っています…',
+    signedIn: `✓ 接続中(${formatDate(s.expires)} まで)\n${who}`,
+    expired: `接続が切れています。ボタンをタップすると再接続します。\n${who}`,
+    signedOut: 'ログインしていません。',
+  }[s.status];
+  $('drive-message').textContent = s.message;
+  const login = $('drive-login');
+  login.textContent = s.status === 'expired' ? '再接続' : 'Googleでログイン';
+  login.hidden = s.status === 'signedIn';
+  login.disabled = ['unconfigured', 'loading', 'waiting'].includes(s.status);
+  $('drive-logout').hidden = !s.account;
+  // うまくいかない時の切り分け用
+  const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  $('drive-env').textContent = `開き方: ${standalone ? 'ホーム画面のアプリ' : 'ブラウザ'} / 状態: ${s.status}`;
+}
+auth.onAuthChange(renderDrive);
+$('btn-drive').addEventListener('click', () => { auth.prepare(); renderDrive(); driveDialog.showModal(); });
+$('drive-close').addEventListener('click', () => driveDialog.close());
+// ポップアップを止められないよう、タップ処理の中で直接呼ぶ(前に await を入れない)
+$('drive-login').addEventListener('click', () => auth.requestLogin());
+$('drive-logout').addEventListener('click', () => auth.logout());
+
 // ===== PC同期ダイアログ(一覧画面) =====
 const syncDialog = $('sync-dialog');
 
@@ -708,6 +742,7 @@ syncAction('sync-backup-all', async (status) => {
 async function start() {
   buildToolbar();
   applySettings();
+  auth.initAuth(GOOGLE_CLIENT_ID);
 
   // ストレージを「永続」扱いにしてもらう(ブラウザによる自動削除を避ける)
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
