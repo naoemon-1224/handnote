@@ -5,6 +5,7 @@ import { renderPageCanvas, pageSize, STRIDE } from './renderer.js';
 import { makePdf } from './pdf.js';
 import { loadPages, noteToBackup, allNotesBackup, importBackup, makeThumb } from './backup.js';
 import * as sync from './sync.js';
+import { FloatingPalette } from './palette.js';
 
 // ペンの色と太さ(太さはページ座標の単位。ページ幅=1000)
 const COLORS = [
@@ -36,7 +37,7 @@ const DEFAULT_SETTINGS = {
   width: WIDTHS[1].value,
   eraserMode: 'stroke',
   eraserSize: ERASER_SIZES[1].value,
-  palette: true,
+  dock: 'bottom',   // 道具パレットの位置(上下左右の辺 / 四隅 = たたんだ状態)
   scribble: true,   // こすって消す
 };
 const LS_SETTINGS = 'handnote.settings';
@@ -65,13 +66,28 @@ const editor = new Editor($('canvas-wrap'), {
   onScribble: (n) => toast(`こすって ${n} 本の線を消しました(元に戻すで復元)`, 2200),
 });
 
+// 道具パレット(フローティング)。位置とたたんだ状態は設定に保存し、次回復元する
+const palette = new FloatingPalette($('palette'), $('canvas-wrap'), {
+  dock: settings.dock,
+  onDock: (dock) => {
+    settings.dock = dock;
+    $('btn-tools').classList.toggle('active', !palette.collapsed);
+    saveSettings();
+  },
+});
+
 // ===== 設定(ツール・色・太さ・消しゴム・パレット表示)の保存 =====
 function loadSettings() {
+  let s;
   try {
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(LS_SETTINGS)) };
+    s = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(LS_SETTINGS)) };
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    s = { ...DEFAULT_SETTINGS };
   }
+  // 以前の「パレットを隠す」設定は、右下にたたんだ状態として引き継ぐ
+  if (s.palette === false && !localStorage.getItem(LS_SETTINGS).includes('"dock"')) s.dock = 'br';
+  delete s.palette;
+  return s;
 }
 function saveSettings() {
   localStorage.setItem(LS_SETTINGS, JSON.stringify(settings));
@@ -422,8 +438,8 @@ function buildToolbar() {
   }
   $('tool-pen').addEventListener('click', () => { settings.tool = 'pen'; applySettings(); });
   $('tool-eraser').addEventListener('click', () => { settings.tool = 'eraser'; applySettings(); });
-  // パレットを隠す/出す
-  $('btn-tools').addEventListener('click', () => { settings.palette = !settings.palette; applySettings(); });
+  // 上のバーのボタン: パレットをたたむ(近い隅の丸に)/ 広げる
+  $('btn-tools').addEventListener('click', () => { if (palette.collapsed) palette.expand(); else palette.collapse(); });
 }
 
 // 設定をエディタとボタンの見た目に反映
@@ -446,8 +462,9 @@ function applySettings() {
   }
   for (const b of $('eraser-size-group').children) b.classList.toggle('active', Number(b.dataset.value) === settings.eraserSize);
   for (const b of $('eraser-mode-group').children) b.classList.toggle('active', b.dataset.mode === settings.eraserMode);
-  $('palette').hidden = !settings.palette;
-  $('btn-tools').classList.toggle('active', settings.palette);
+  palette.setTool(settings.tool, settings.color);
+  palette.layout(); // ペン⇔消しゴムでバーの長さが変わるので、置き直す
+  $('btn-tools').classList.toggle('active', !palette.collapsed);
   saveSettings();
 }
 

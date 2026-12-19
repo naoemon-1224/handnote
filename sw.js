@@ -4,7 +4,7 @@
 //   - オフライン/回線が遅い時はキャッシュから即座に表示する
 // ファイルを追加したら ASSETS にも追加し、CACHE_NAME の番号を上げること。
 
-const CACHE_NAME = 'handnote-v5';
+const CACHE_NAME = 'handnote-v6';
 const ASSETS = [
   './',
   './index.html',
@@ -17,6 +17,7 @@ const ASSETS = [
   './js/backup.js',
   './js/sync.js',
   './js/scribble.js',
+  './js/palette.js',
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',
