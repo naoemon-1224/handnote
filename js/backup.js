@@ -2,7 +2,7 @@
 //
 // 1ノート分の形式:
 //   { format: 'handnote-note', version: 1,
-//     note:  { id, title, created, updated, pages: [ページID...] },
+//     note:  { id, type, title, created, updated, pages: [ページID...] },
 //     pages: [ { id, bg, strokes: [ { c, w, pts: [x, y, 筆圧, 時刻, ...] } ] } ] }
 // 全ノートをまとめた形式: { format: 'handnote-backup', version: 1, notes: [上の形式の配列] }
 
@@ -35,7 +35,7 @@ export async function noteToBackup(note, pages) {
   return {
     format: 'handnote-note',
     version: 1,
-    note: { id: note.id, title: note.title, created: note.created, updated: note.updated, pages: note.pages },
+    note: { id: note.id, type: note.type || 'blank', title: note.title, created: note.created, updated: note.updated, pages: note.pages },
     pages: pages.map((p) => ({
       id: p.id,
       bg: p.bg,
@@ -78,23 +78,25 @@ export async function importBackup(data) {
     const existing = await db.getNote(src.id);
     if (existing && existing.updated >= src.updated) { result.skipped++; continue; }
 
+    const now = Date.now();
     const pages = item.pages.map((p) => ({
       id: p.id,
       noteId: src.id,
       bg: p.bg || 'blank',
       orient: p.orient === 'landscape' ? 'landscape' : 'portrait',
+      updated: now, // 中身が入れ替わったので、Drive へ送り直す対象にする
       strokes: p.strokes.map((s) => ({ c: s.c, w: s.w, pts: new Float32Array(s.pts) })),
     }));
     const note = {
       id: src.id,
+      type: src.type || 'blank',
       title: src.title,
       created: src.created,
       updated: src.updated,
       pages: pages.map((p) => p.id),
       thumb: pages.length ? await makeThumb(pages[0]) : null,
     };
-    if (existing) await db.deleteNote(existing); // 古いページを消してから入れ直す
-    await db.save({ note, pages });
+    await db.putNotes([{ note, pages }]); // 古いページの削除も含めて一度に入れ替える
     if (existing) result.updated++; else result.added++;
   }
   return result;

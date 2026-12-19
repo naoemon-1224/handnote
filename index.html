@@ -182,11 +182,21 @@
     <p id="drive-message" class="status error"></p>
     <div class="dlg-grid one">
       <button id="drive-login" class="primary">Googleでログイン</button>
-      <button id="drive-logout">ログアウト</button>
     </div>
-    <p class="menu-note">今はログインの確認だけができる版です。ノートはまだドライブに保存されません。</p>
+    <div id="drive-actions">
+      <div class="dlg-grid">
+        <button id="drive-save" class="primary">Driveに保存</button>
+        <button id="drive-load">Driveから読み込み</button>
+      </div>
+      <p id="drive-status" class="status"></p>
+      <div id="drive-hidden">
+        <p class="menu-label">この端末で削除したノート(Driveに残っています)</p>
+        <div id="drive-hidden-list"></div>
+      </div>
+      <p class="menu-note">Driveの「handnote」フォルダに保存します。両方で変更したノートは新しい方を使い、古い方も「競合コピー」として残します。</p>
+    </div>
     <p id="drive-env" class="menu-note"></p>
-    <div class="dlg-footer"><button id="drive-close">閉じる</button></div>
+    <div class="dlg-footer"><button id="drive-logout">ログアウト</button><button id="drive-close">閉じる</button></div>
   </dialog>
 
   <!-- ===== PC同期ダイアログ(一覧画面) ===== -->

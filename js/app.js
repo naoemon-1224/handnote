@@ -8,6 +8,7 @@ import * as sync from './sync.js';
 import { FloatingPalette } from './palette.js';
 import { GOOGLE_CLIENT_ID } from './config.js';
 import * as auth from './google-auth.js';
+import * as drive from './drive-sync.js';
 
 // ペンの色と太さ(太さはページ座標の単位。ページ幅=1000)
 const COLORS = [
@@ -109,6 +110,7 @@ async function flush() {
   if (!dirty || !note || !page) return;
   dirty = false;
   note.updated = Date.now();
+  page.updated = note.updated; // 変わったページだけを Drive へ送るための印
   try {
     await db.save({ note, pages: [page] });
   } catch (err) {
@@ -165,12 +167,12 @@ async function showList() {
     rename.textContent = '名前変更';
     rename.addEventListener('click', async () => {
       const t = prompt('ノートの名前', n.title);
-      if (t && t.trim()) { n.title = t.trim(); await db.save({ note: n }); showList(); }
+      if (t && t.trim()) { n.title = t.trim(); n.updated = Date.now(); await db.save({ note: n }); showList(); }
     });
     const del = document.createElement('button');
     del.textContent = '削除';
     del.addEventListener('click', async () => {
-      if (!confirm(`「${n.title}」を削除しますか?\n元に戻せません。`)) return;
+      if (!confirm(`「${n.title}」をこの端末から削除しますか?\nDriveに保存していない内容は元に戻せません。`)) return;
       await db.deleteNote(n);
       showList();
     });
@@ -624,13 +626,92 @@ function renderDrive() {
   login.hidden = s.status === 'signedIn';
   login.disabled = ['unconfigured', 'loading', 'waiting'].includes(s.status);
   $('drive-logout').hidden = !s.account;
+  $('drive-actions').hidden = s.status !== 'signedIn' && !drive.isRunning() && !$('drive-status').textContent;
+  $('drive-save').disabled = $('drive-load').disabled = s.status !== 'signedIn' || drive.isRunning();
   // うまくいかない時の切り分け用
   const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   $('drive-env').textContent = `開き方: ${standalone ? 'ホーム画面のアプリ' : 'ブラウザ'} / 状態: ${s.status}`;
 }
-auth.onAuthChange(renderDrive);
-$('btn-drive').addEventListener('click', () => { auth.prepare(); renderDrive(); driveDialog.showModal(); });
+auth.onAuthChange(() => { renderDrive(); renderDriveData(); });
+$('btn-drive').addEventListener('click', () => {
+  auth.prepare();
+  setStatus($('drive-status'), '');
+  renderDrive();
+  renderDriveData();
+  driveDialog.showModal();
+});
 $('drive-close').addEventListener('click', () => driveDialog.close());
+// 同期中はダイアログを閉じさせない(同期中のノートを編集できてしまうのを防ぐ)
+driveDialog.addEventListener('cancel', (e) => { if (drive.isRunning()) e.preventDefault(); });
+
+// 未保存の数と、この端末で削除したノートの一覧
+async function renderDriveData() {
+  const [unsaved, hidden] = await Promise.all([drive.countUnsaved(), drive.listHidden()]);
+  $('drive-save').textContent = unsaved ? `Driveに保存(${unsaved}冊)` : 'Driveに保存';
+  $('drive-hidden').hidden = !hidden.length;
+  $('drive-hidden-list').replaceChildren(...hidden.map((r) => {
+    const row = document.createElement('div');
+    row.className = 'hidden-note';
+    const name = document.createElement('span');
+    name.textContent = r.title || '(名前なし)';
+    const btn = document.createElement('button');
+    btn.textContent = '戻す';
+    btn.addEventListener('click', () => driveRun(async (status) => {
+      setStatus(status, `「${r.title}」を戻しています…`);
+      await drive.restore(r.noteId);
+      setStatus(status, `「${r.title}」を戻しました。`);
+    }));
+    row.append(name, btn);
+    return row;
+  }));
+}
+
+// 保存・読み込みの共通処理
+async function driveRun(job) {
+  if (drive.isRunning()) return;
+  const status = $('drive-status');
+  const lock = (on) => {
+    for (const b of driveDialog.querySelectorAll('button')) if (b.id !== 'drive-login') b.disabled = on;
+  };
+  lock(true);
+  try {
+    await job(status);
+  } catch (err) {
+    console.error(err);
+    const done = err.total && driveSummary(err.total);
+    setStatus(status, (done ? `途中まで: ${done}\n` : '') + err.message, true);
+  }
+  await showList();
+  await renderDriveData();
+  lock(false);
+  renderDrive();
+}
+
+function driveSummary(t) {
+  return [
+    t.saved && `保存 ${t.saved}冊`,
+    t.loaded && `読み込み ${t.loaded}冊`,
+    t.conflicts && `競合コピー ${t.conflicts}冊`,
+    t.same && `変更なし ${t.same}冊`,
+  ].filter(Boolean).join('・');
+}
+
+function driveResult(status, t) {
+  const lines = [driveSummary(t) || '対象のノートはありません。'];
+  if (t.newer) lines.push(`${t.newer}冊はDriveの方が新しいため、保存していません。「Driveから読み込み」を押してください。`);
+  if (t.waiting) lines.push(`${t.waiting}冊はこの端末の方が新しいままです。「Driveに保存」を押してください。`);
+  lines.push(...t.errors);
+  setStatus(status, lines.join('\n'), t.errors.length > 0);
+}
+
+$('drive-save').addEventListener('click', () => driveRun(async (status) => {
+  setStatus(status, '確認中…');
+  driveResult(status, await drive.saveAll((i, n, title) => setStatus(status, `保存中… ${i}/${n}「${title}」`)));
+}));
+$('drive-load').addEventListener('click', () => driveRun(async (status) => {
+  setStatus(status, '確認中…');
+  driveResult(status, await drive.loadAll((i, n, title) => setStatus(status, `読み込み中… ${i}/${n}「${title}」`)));
+}));
 // ポップアップを止められないよう、タップ処理の中で直接呼ぶ(前に await を入れない)
 $('drive-login').addEventListener('click', () => auth.requestLogin());
 $('drive-logout').addEventListener('click', () => auth.logout());
