@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>書き出しの測定</title>
+<!-- 書き込み入り PDF の書き出しが、大きい PDF でも動くかを iPad で測るための一時的なページ。測り終わったら消す -->
+<style>
+  body { font: 16px/1.6 -apple-system, "Hiragino Sans", sans-serif; max-width: 720px; margin: 0 auto; padding: 20px; color: #222; }
+  h1 { font-size: 22px; }
+  button, label.btn { display: inline-block; font: inherit; padding: 12px 18px; margin: 4px 4px 4px 0; border: 0; border-radius: 12px; background: #24478f; color: #fff; }
+  button:disabled, .off { opacity: .4; pointer-events: none; }
+  #now { min-height: 3em; font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  td, th { border: 1px solid #ccc; padding: 6px 8px; text-align: left; }
+  .ng { color: #c0261f; font-weight: 600; }
+  canvas { border: 1px solid #ccc; margin-top: 12px; max-width: 100%; }
+</style>
+</head>
+<body>
+<h1>書き出しの測定</h1>
+<p>小さい方から順に押してください。途中でページが勝手に読み込み直されたら、そこがメモリの限界です(記録は残ります)。ノートのデータには触りません。</p>
+<p id="buttons">
+  <button data-mb="10">10MB</button>
+  <button data-mb="50">50MB</button>
+  <button data-mb="100">100MB</button>
+  <button data-mb="200">200MB</button>
+  <label class="btn" id="pick">手持ちのPDF<input id="file" type="file" accept="application/pdf,.pdf" hidden></label>
+</p>
+<p id="now"></p>
+<button id="share" hidden>できたPDFを保存して確かめる</button>
+<table><thead><tr><th>PDF</th><th>結果</th><th>時間</th></tr></thead><tbody id="log"></tbody></table>
+<p><button id="clear">記録を消す</button></p>
+<div id="view"></div>
+<script type="module" src="js/measure.js"></script>
+</body>
+</html>
