@@ -25,6 +25,9 @@
         <button id="btn-pdf">PDF取り込み</button>
         <button id="btn-drive">Googleドライブ</button>
         <button id="btn-sync">PC同期</button>
+        <button id="btn-list-settings" class="icon-btn" title="設定">
+          <svg viewBox="0 0 24 24"><path d="M13.7 2l.5 2.6a8 8 0 012 1.1l2.5-.9 1.7 3-2 1.7a8 8 0 010 2.3l2 1.7-1.7 3-2.5-.9a8 8 0 01-2 1.1l-.5 2.6h-3.4l-.5-2.6a8 8 0 01-2-1.1l-2.5.9-1.7-3 2-1.7a8 8 0 010-2.3l-2-1.7 1.7-3 2.5.9a8 8 0 012-1.1l.5-2.6zM12 8.5a3.5 3.5 0 100 7 3.5 3.5 0 000-7z"/></svg>
+        </button>
         <button id="btn-new-note" class="primary">＋ 新規ノート</button>
       </div>
     </header>
@@ -48,7 +51,7 @@
         <button id="btn-prev" title="前のページ">
           <svg viewBox="0 0 24 24"><path d="M15.4 4.6L8 12l7.4 7.4-1.4 1.4L5.2 12 14 3.2z"/></svg>
         </button>
-        <button id="page-label" class="page-label" title="ページの操作(背景・追加・削除)">1/1</button>
+        <button id="page-label" class="page-label" title="ページの操作(移動・追加・削除)">1/1</button>
         <button id="btn-next" title="次のページ(最後のページではページを追加)">
           <svg viewBox="0 0 24 24"><path d="M8.6 4.6L16 12l-7.4 7.4 1.4 1.4 8.8-8.8L10 3.2z"/></svg>
         </button>
@@ -119,9 +122,38 @@
 
   </section>
 
-  <!-- ===== 設定(編集画面の歯車) ===== -->
+  <!-- ===== 設定(編集画面と一覧画面の歯車) ===== -->
   <dialog id="settings-dialog" class="menu-dialog">
     <h2>設定</h2>
+    <section id="page-settings" class="set-group">
+      <h3>このページ</h3>
+      <div class="menu-label">向き</div>
+      <div class="seg wide" id="orient-group">
+        <button data-orient="portrait">縦向き</button>
+        <button data-orient="landscape">横向き</button>
+      </div>
+      <div class="menu-label">背景</div>
+      <div class="seg wide" id="bg-group">
+        <button data-bg="blank">無地</button>
+        <button data-bg="lined">横罫</button>
+        <button data-bg="grid">方眼</button>
+      </div>
+    </section>
+    <section class="set-group">
+      <h3>新しいノートの初期設定</h3>
+      <p class="menu-note">これから作るノートの1ページ目に使います。今あるノートは変わりません。</p>
+      <div class="menu-label">向き</div>
+      <div class="seg wide" id="new-orient-group">
+        <button data-orient="portrait">縦向き</button>
+        <button data-orient="landscape">横向き</button>
+      </div>
+      <div class="menu-label">背景</div>
+      <div class="seg wide" id="new-bg-group">
+        <button data-bg="blank">無地</button>
+        <button data-bg="lined">横罫</button>
+        <button data-bg="grid">方眼</button>
+      </div>
+    </section>
     <label class="check"><input id="set-scribble" type="checkbox"> こすって消す(スクリブル消去)</label>
     <p class="menu-note">ペンのまま、消したい文字の上をジグザグにこすると、その文字とこすった線が消えます。
       こすった範囲に半分以上入っている線だけが消え、端が触れただけの線は残ります。
@@ -131,28 +163,30 @@
     <div class="dlg-footer"><button id="settings-close">閉じる</button></div>
   </dialog>
 
+  <!-- ===== ノートの削除(一覧画面) ===== -->
+  <dialog id="delete-dialog" class="menu-dialog">
+    <h2 id="delete-title">削除</h2>
+    <p id="delete-note" class="status"></p>
+    <div class="menu-list">
+      <button id="delete-local" class="danger">この端末から削除</button>
+      <button id="delete-both" class="danger">Driveからも削除</button>
+    </div>
+    <p id="delete-reason" class="menu-note"></p>
+    <p id="delete-status" class="status"></p>
+    <div class="dlg-footer"><button id="delete-cancel">キャンセル</button></div>
+  </dialog>
+
   <!-- ===== ページメニュー(ページ番号をタップ) ===== -->
   <dialog id="page-dialog" class="menu-dialog">
     <h2 id="page-dialog-title">ページ</h2>
     <p class="menu-note" id="pdf-page-note" hidden></p>
-    <div class="menu-label" id="orient-label">このページの向き</div>
-    <div class="seg wide" id="orient-group">
-      <button data-orient="portrait">縦向き</button>
-      <button data-orient="landscape">横向き</button>
-    </div>
-    <div class="menu-label" id="bg-label">このページの背景</div>
-    <div class="seg wide" id="bg-group">
-      <button data-bg="blank">無地</button>
-      <button data-bg="lined">横罫</button>
-      <button data-bg="grid">方眼</button>
-    </div>
     <div class="menu-list">
       <button id="btn-jump">ページ番号を指定して移動</button>
       <button id="btn-add-page">＋ 後ろにページを追加</button>
       <button id="btn-add-page-before">＋ 前にページを追加</button>
       <button id="btn-del-page" class="danger">このページを削除</button>
     </div>
-    <p class="menu-note">ページ送り: 上の ‹ › ボタン、または2本指で左右にスワイプ。最後(最初)のページでさらにスワイプするとページを追加します。追加したページは、今のページの向きと背景を引き継ぎます。</p>
+    <p class="menu-note">ページ送り: 上の ‹ › ボタン、または2本指で左右にスワイプ。最後(最初)のページでさらにスワイプするとページを追加します。</p>
     <div class="dlg-footer"><button id="page-close">閉じる</button></div>
   </dialog>
 

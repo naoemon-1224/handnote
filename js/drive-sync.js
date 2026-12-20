@@ -10,6 +10,7 @@
 //
 // sync ストアの記録:
 //   { key, account, noteId, hidden, title,
+//     trashed,                     … 端末と Drive の両方から削除した(Drive のゴミ箱にある)
 //     folderId, fileId,            … Drive 上のノートのフォルダと note.json
 //     rev,                         … 最後に同期した時の合い札(null = 未同期)
 //     pendingRev, pendingUpdated,  … note.json を送る直前に書く。応答を受け取れなかった時の確認用
@@ -399,6 +400,9 @@ async function syncNote(mode, noteId, ctx) {
   }
 
   if (!local) { // Drive にだけある
+    // この端末で Drive からも削除したノート。一覧が古くてまだ出てくることがあるので、直接確かめる。
+    // ゴミ箱から戻されていた時(他の端末が保存し直した時も)は、普通に読み込む
+    if (remote && rec.trashed) remote = await api.getFile(remote.id);
     if (!remote) return;
     await download(null, rec, remote, ctx);
     total.loaded++;
@@ -459,50 +463,57 @@ async function download(local, rec, remote, ctx) {
 
 // ===== 外から呼ぶもの =====
 
-async function run(mode, onProgress, { onlyId = null, canReplace = () => true } = {}) {
+// 同期と削除が同時に動かないようにする
+async function exclusive(job) {
   if (running) throw new Error('同期中です。終わるまでお待ちください');
   running = true;
-  // blocked: 開いているため競合を整理できなかった数  replaced: Drive の内容に入れ替わったノート
-  // saved/loaded: 保存・読み込みした数  same: 変更なし  waiting: 未保存のまま  newer: Drive の方が新しい
-  const total = { saved: 0, loaded: 0, same: 0, waiting: 0, newer: 0, conflicts: 0, errors: [], blocked: 0, replaced: [] };
   try {
-    const account = accountId();
-    const remotes = await listRemote();
-    let root = null;
-    const ctx = { account, remotes, total, canReplace, onBytes: () => {}, recs: await loadRecords(account), getRoot: () => (root = root || rootFolder(account)) };
-    const done = new Set();
-    // 保存では、途中でできた競合コピーも続けて送る
-    for (;;) {
-      const list = await db.listNotes();
-      const notes = new Map(list.filter((n) => mode !== 'auto' || isLocalChanged(n, ctx.recs.get(n.id))).map((n) => [n.id, n.title]));
-      if (mode === 'load') for (const [id, f] of remotes) if (!notes.has(id)) notes.set(id, f.description || '');
-      const ids = (onlyId ? [onlyId] : [...notes.keys()]).filter((id) => !done.has(id));
-      // PDF 本体をまだ送っていないノートは時間がかかるので、最後に回す
-      const heavy = new Set(list.filter((n) => n.pdf && !(ctx.recs.get(n.id) || {}).pdfFileId).map((n) => n.id));
-      if (mode !== 'load') ids.sort((a, b) => heavy.has(a) - heavy.has(b));
-      if (!ids.length || (mode === 'load' && done.size)) break;
-      for (let i = 0; i < ids.length; i++) {
-        const id = ids[i];
-        done.add(id);
-        const title = notes.get(id) || '';
-        onProgress(i + 1, ids.length, title);
-        ctx.onBytes = (n, size) => onProgress(i + 1, ids.length, title, { n, size });
-        try {
-          await syncNote(mode, id, ctx);
-        } catch (err) {
-          if (err.fatal) { err.total = total; throw err; }
-          console.error(err);
-          total.errors.push(`「${notes.get(id) || 'ノート'}」: ${errorText(err)}`);
-        }
-      }
-    }
-    return total;
+    return await job();
   } finally {
     running = false;
     const waiters = idleWaiters;
     idleWaiters = [];
     waiters.forEach((r) => r());
   }
+}
+
+const run = (mode, onProgress, options) => exclusive(() => sync(mode, onProgress, options));
+
+async function sync(mode, onProgress, { onlyId = null, canReplace = () => true } = {}) {
+  // blocked: 開いているため競合を整理できなかった数  replaced: Drive の内容に入れ替わったノート
+  // saved/loaded: 保存・読み込みした数  same: 変更なし  waiting: 未保存のまま  newer: Drive の方が新しい
+  const total = { saved: 0, loaded: 0, same: 0, waiting: 0, newer: 0, conflicts: 0, errors: [], blocked: 0, replaced: [] };
+  const account = accountId();
+  const remotes = await listRemote();
+  let root = null;
+  const ctx = { account, remotes, total, canReplace, onBytes: () => {}, recs: await loadRecords(account), getRoot: () => (root = root || rootFolder(account)) };
+  const done = new Set();
+  // 保存では、途中でできた競合コピーも続けて送る
+  for (;;) {
+    const list = await db.listNotes();
+    const notes = new Map(list.filter((n) => mode !== 'auto' || isLocalChanged(n, ctx.recs.get(n.id))).map((n) => [n.id, n.title]));
+    if (mode === 'load') for (const [id, f] of remotes) if (!notes.has(id)) notes.set(id, f.description || '');
+    const ids = (onlyId ? [onlyId] : [...notes.keys()]).filter((id) => !done.has(id));
+    // PDF 本体をまだ送っていないノートは時間がかかるので、最後に回す
+    const heavy = new Set(list.filter((n) => n.pdf && !(ctx.recs.get(n.id) || {}).pdfFileId).map((n) => n.id));
+    if (mode !== 'load') ids.sort((a, b) => heavy.has(a) - heavy.has(b));
+    if (!ids.length || (mode === 'load' && done.size)) break;
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      done.add(id);
+      const title = notes.get(id) || '';
+      onProgress(i + 1, ids.length, title);
+      ctx.onBytes = (n, size) => onProgress(i + 1, ids.length, title, { n, size });
+      try {
+        await syncNote(mode, id, ctx);
+      } catch (err) {
+        if (err.fatal) { err.total = total; throw err; }
+        console.error(err);
+        total.errors.push(`「${notes.get(id) || 'ノート'}」: ${errorText(err)}`);
+      }
+    }
+  }
+  return total;
 }
 
 export const saveAll = (onProgress = () => {}) => run('save', onProgress);
@@ -523,4 +534,56 @@ export async function restore(noteId, onProgress = () => {}) {
     await db.putSyncRecord(rec); // 一覧に残して、もう一度試せるようにする
     throw err;
   }
+}
+
+// ===== Drive からの削除 =====
+
+/**
+ * ノートと Drive の関係(削除の選択肢を出すため)
+ * saved: 今のアカウントの Drive に保存したことがある  changed: まだ送っていない変更がある
+ */
+export async function noteStatus(note) {
+  const { account } = getAuthState();
+  const rec = account && (await loadRecords(account.id)).get(note.id);
+  return { saved: isOnDrive(rec), changed: isLocalChanged(note, rec) };
+}
+const isOnDrive = (rec) => !!rec && !!(rec.fileId || rec.folderId);
+
+// Drive の中の、このノートのもの(ゴミ箱に入れる順)。すでに無いものは含まない
+async function filesToTrash(noteId, rec) {
+  // 記録が古いことも、一覧への反映が遅れていることもあるので、両方で探す
+  const find = async (kind, knownId) => {
+    const found = new Map((await api.findFiles(kind)).map((f) => [f.id, f]));
+    if (knownId && !found.has(knownId)) found.set(knownId, await api.getFile(knownId));
+    // 別のフォルダ(handnote 全体など)を巻き込まないよう、このノートの印が付いたものに限る
+    return [...found.values()].filter((f) => f && f.appProperties && f.appProperties.handnote === kind && f.appProperties.noteId === noteId);
+  };
+  // 普通はフォルダごと入れるだけで済む(ゴミ箱から戻すのも1回で済む)
+  const folders = (await find('folder', rec.folderId)).map((f) => f.id);
+  const outside = (f) => !(f.parents || []).some((id) => folders.includes(id));
+  const notes = (await find('note', rec.fileId)).filter(outside);
+  const rest = [];
+  if (notes.length || !folders.length) { // Drive の中でフォルダの外へ動かされていた時は、1つずつ入れる
+    const pages = Object.values(rec.pages || {}).map((p) => p.fileId);
+    for (const id of [...pages, rec.pdfFileId].filter(Boolean)) {
+      const f = await api.getFile(id);
+      if (f && f.appProperties && f.appProperties.noteId === noteId && outside(f)) rest.push(id);
+    }
+  }
+  // note.json を最初にして、途中で止まっても、中身の欠けたノートが Drive に残らないようにする
+  return [...notes.map((f) => f.id), ...folders, ...rest];
+}
+
+/**
+ * ノートを Drive のゴミ箱に入れてから、この端末からも削除する。
+ * 先に Drive を済ませるので、失敗した時は端末のノートがそのまま残る(もう一度やり直せる)
+ */
+export function deleteEverywhere(note) {
+  return exclusive(async () => {
+    const account = accountId();
+    const rec = (await loadRecords(account)).get(note.id);
+    if (!isOnDrive(rec)) throw new Error('このノートは、Driveに保存されていません');
+    for (const id of await filesToTrash(note.id, rec)) await api.trash(id);
+    await db.deleteNote(note, { ...newRecord(account, note.id), title: note.title, trashed: true });
+  });
 }

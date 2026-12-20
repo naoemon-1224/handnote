@@ -146,10 +146,10 @@ export async function getPage(id) {
 }
 
 // ノートを新規作成(最初の1ページも作る)
-export async function createNote(title) {
+export async function createNote(title, { bg, orient } = {}) {
   const now = Date.now();
   const note = { id: uid(), type: 'blank', title, created: now, updated: now, pages: [], thumb: null };
-  const page = newPage(note.id);
+  const page = newPage(note.id, bg, orient);
   note.pages.push(page.id);
   return withDB(async (db) => {
     const tx = db.transaction(['notes', 'pages'], 'readwrite');
@@ -171,8 +171,9 @@ export async function save({ note, pages = [] }) {
 }
 
 // ノートと、そのノートの全ページを削除。
-// Drive に保存済みのノートなら「この端末では削除した」と記録し、読み込みで勝手に戻らないようにする
-export async function deleteNote(note) {
+// Drive に保存済みのノートなら「この端末では削除した」と記録し、読み込みで勝手に戻らないようにする。
+// rec: Drive からも削除した時の、代わりに残す記録(省略可)
+export async function deleteNote(note, rec = null) {
   return withDB(async (db) => {
     const tx = db.transaction(['notes', 'pages', 'sync', 'files'], 'readwrite');
     const finished = complete(tx);
@@ -189,7 +190,8 @@ export async function deleteNote(note) {
     tx.objectStore('sync').openCursor().onsuccess = (e) => {
       const cur = e.target.result;
       if (!cur) return;
-      if (cur.value.noteId === note.id) cur.update({ ...cur.value, hidden: true, title: note.title });
+      if (rec && cur.value.key === rec.key) cur.update(rec);
+      else if (cur.value.noteId === note.id) cur.update({ ...cur.value, hidden: true, title: note.title });
       cur.continue();
     };
     await finished;

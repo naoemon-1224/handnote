@@ -47,6 +47,8 @@ const DEFAULT_SETTINGS = {
   eraserSize: ERASER_SIZES[1].value,
   dock: 'bottom',   // 道具パレットの位置(上下左右の辺 / 四隅 = たたんだ状態)
   scribble: true,   // こすって消す
+  newOrient: 'portrait', // 新しいノートの最初のページの向き
+  newBg: 'blank',        // 新しいノートの最初のページの背景
   driveAuto: true,  // Drive への自動保存(ログインしている時だけ働く)
 };
 const LS_SETTINGS = 'handnote.settings';
@@ -209,19 +211,101 @@ async function showList() {
     });
     const del = document.createElement('button');
     del.textContent = '削除';
-    del.addEventListener('click', async () => {
-      const warn = n.type === 'pdf' ? '取り込んだPDFも端末から消えます。' : '';
-      if (!confirm(`「${n.title}」をこの端末から削除しますか?\n${warn}Driveに保存していない内容は元に戻せません。`)) return;
-      await db.deleteNote(n);
-      auto.refresh();
-      showList();
-    });
+    del.className = 'del-note';
+    del.addEventListener('click', () => askDelete(n));
     actions.append(rename, del);
 
     card.append(thumb, meta, actions);
     grid.append(card);
   }
 }
+
+// ===== ノートの削除ダイアログ(一覧画面) =====
+const deleteDialog = $('delete-dialog');
+let deleting = null; // { note, saved, changed, busy: false | 'wait'(自動保存の終わり待ち) | 'run'(削除中) }
+
+async function askDelete(n) {
+  const job = deleting = { note: n, saved: false, changed: true, busy: false };
+  $('delete-title').textContent = `「${n.title}」を削除`;
+  await refreshDelete();
+  if (deleting === job) deleteDialog.showModal();
+}
+
+// Drive との関係を調べ直して表示する(開いている間に、ログインや自動保存が終わることもある)
+async function refreshDelete() {
+  const job = deleting;
+  if (!job) return;
+  try {
+    Object.assign(job, await drive.noteStatus(job.note));
+  } catch (err) { // 分からなければ「端末から削除」だけを選べるようにする
+    console.warn(err);
+  }
+  if (deleting === job) renderDelete();
+}
+
+function renderDelete() {
+  const { note: n, saved, changed, busy } = deleting;
+  const { status, account } = auth.getAuthState();
+  // 「Driveからも削除」を選べない理由(選べる時は空)
+  let reason = '';
+  if (!account) reason = 'Googleにログインしていないため、Driveからは削除できません。';
+  else if (!saved) reason = 'このノートは、まだDriveに保存していません。';
+  else if (status === 'waiting') reason = 'Googleに再接続しています…';
+  else if (status !== 'signedIn') reason = 'Googleとの接続が切れています。「Googleドライブ」から再接続すると、Driveからも削除できます。';
+
+  $('delete-local').textContent = saved ? 'この端末から削除(Driveには残す)' : 'この端末から削除';
+  $('delete-local').disabled = !!busy;
+  $('delete-both').disabled = !!busy || !!reason;
+  $('delete-reason').textContent = reason
+    || 'Driveからも削除すると、Driveのゴミ箱に入ります。30日以内なら、Driveのゴミ箱から元に戻せます。他の端末にあるノートは消えません。';
+  $('delete-note').textContent = [
+    n.type === 'pdf' && '取り込んだPDFも一緒に消えます。',
+    !saved ? '削除すると元に戻せません。' : changed && 'まだDriveに保存していない変更は、元に戻せません。',
+  ].filter(Boolean).join('\n');
+  $('delete-status').textContent = { wait: 'Driveへの保存が終わるのを待っています…', run: '削除しています…' }[busy] || '';
+  $('delete-cancel').disabled = busy === 'run';
+}
+auth.onAuthChange(refreshDelete);
+
+function closeDelete() {
+  deleting = null;
+  deleteDialog.close();
+}
+$('delete-cancel').addEventListener('click', closeDelete);
+deleteDialog.addEventListener('cancel', (e) => {
+  if (deleting && deleting.busy === 'run') e.preventDefault(); else deleting = null;
+});
+
+// 削除の共通処理。失敗したら何も消さずに知らせる
+async function runDelete(fn, done) {
+  const job = deleting;
+  if (!job || job.busy) return;
+  const step = (busy) => { job.busy = busy; renderDelete(); };
+  let error = null;
+  try {
+    if (!(await fn(job, step))) return; // 待っている間にキャンセルされた
+  } catch (err) {
+    console.error(err);
+    error = err;
+  }
+  closeDelete();
+  toast(error ? `削除できませんでした。ノートはこの端末に残っています。\n${errorText(error)}` : done, error ? 6000 : 2500);
+  auto.refresh();
+  showList();
+}
+$('delete-local').addEventListener('click', () => runDelete(async (job, step) => {
+  step('run');
+  await db.deleteNote(job.note);
+  return true;
+}, 'この端末から削除しました'));
+$('delete-both').addEventListener('click', () => runDelete(async (job, step) => {
+  step('wait');
+  await drive.whenIdle();
+  if (deleting !== job) return false;
+  step('run');
+  await drive.deleteEverywhere(job.note);
+  return true;
+}, '削除して、Driveのゴミ箱に入れました'));
 
 function formatDate(t) {
   const d = new Date(t);
@@ -231,7 +315,7 @@ function formatDate(t) {
 
 $('btn-new-note').addEventListener('click', async () => {
   const d = new Date();
-  const n = await db.createNote(`ノート ${d.getMonth() + 1}/${d.getDate()}`);
+  const n = await db.createNote(`ノート ${d.getMonth() + 1}/${d.getDate()}`, { bg: settings.newBg, orient: settings.newOrient });
   auto.noteChanged();
   openNote(n.id);
 });
@@ -308,8 +392,6 @@ function updatePageUI() {
   $('btn-next').title = last ? '後ろにページを追加' : '次のページ';
   $('btn-next').classList.toggle('add', last);
   $('page-dialog-title').textContent = `${pageIndex + 1} / ${note.pages.length} ページ`;
-  // PDF のページは、向きも背景も PDF のもの
-  for (const id of ['orient-label', 'orient-group', 'bg-label', 'bg-group']) $(id).hidden = !!page.pdf;
   $('pdf-page-note').hidden = !page.pdf;
   $('pdf-page-note').textContent = page.pdf ? `元のPDFの ${page.pdf} ページ目` : '';
   for (const b of $('bg-group').children) b.classList.toggle('active', b.dataset.bg === (page.bg || 'blank'));
@@ -407,13 +489,33 @@ function showSwipeHint(dir, ready) {
 $('btn-prev').addEventListener('click', () => { if (pageIndex > 0) turnPage(-1); });
 $('btn-next').addEventListener('click', () => turnPage(1));
 
-// 設定(歯車)
+// 設定(歯車)。編集画面と一覧画面の両方から開く
 const settingsDialog = $('settings-dialog');
-$('btn-settings').addEventListener('click', () => {
+function openSettings() {
+  // 「このページ」は編集中だけ。PDF のページは、向きも背景も PDF のものなので出さない
+  $('page-settings').hidden = !note || !page || !!page.pdf;
+  if (note && page) updatePageUI();
+  renderNewNoteUI();
   $('set-scribble').checked = settings.scribble;
   renderStorageInfo();
   settingsDialog.showModal();
-});
+  settingsDialog.scrollTop = 0;
+}
+$('btn-settings').addEventListener('click', openSettings);
+$('btn-list-settings').addEventListener('click', openSettings);
+
+// 新しいノートの初期設定(作成済みのノートには影響しない)
+function renderNewNoteUI() {
+  for (const b of $('new-orient-group').children) b.classList.toggle('active', b.dataset.orient === settings.newOrient);
+  for (const b of $('new-bg-group').children) b.classList.toggle('active', b.dataset.bg === settings.newBg);
+}
+for (const b of $('new-orient-group').children) {
+  b.addEventListener('click', () => { settings.newOrient = b.dataset.orient; saveSettings(); renderNewNoteUI(); });
+}
+for (const b of $('new-bg-group').children) {
+  b.addEventListener('click', () => { settings.newBg = b.dataset.bg; saveSettings(); renderNewNoteUI(); });
+}
+
 $('settings-close').addEventListener('click', () => settingsDialog.close());
 $('set-scribble').addEventListener('change', (e) => { settings.scribble = e.target.checked; applySettings(); });
 
@@ -437,10 +539,12 @@ async function renderStorageInfo() {
   }
 }
 
-// ページメニュー(ページ番号をタップ): 背景・追加・削除
+// ページメニュー(ページ番号をタップ): 移動・追加・削除
 const pageDialog = $('page-dialog');
 $('page-label').addEventListener('click', () => { updatePageUI(); pageDialog.showModal(); });
 $('page-close').addEventListener('click', () => pageDialog.close());
+
+// このページの向き・背景(設定ダイアログの中)
 for (const b of $('bg-group').children) {
   b.addEventListener('click', () => { editor.setBackground(b.dataset.bg); updatePageUI(); });
 }
@@ -949,6 +1053,7 @@ auto.initAutoSave({
     if (note && t.replaced.includes(note.id)) { dirty = false; await openNote(note.id, pageIndex); }
     else if (!note && (t.conflicts || t.loaded)) await showList();
     if (driveDialog.open && !driveBusy) await renderDriveData();
+    await refreshDelete();
   },
 });
 // 書き始めたら、保存中の点滅を止める(書いている最中に何かが動かないように)
@@ -975,7 +1080,7 @@ $('btn-cloud').addEventListener('click', () => {
 //   - 書いている途中に割り込まないよう、キャンバス・道具パレット・元に戻す では行わない。
 //   - 確認画面・ファイル選択・共有を開くボタンも除く(同時に開くと、元の操作の方が止められることがある)。
 const RECONNECT_TAPS = [
-  '#btn-new-note', '#btn-drive', '#btn-sync', '.note-card .thumb', '.note-card .meta',
+  '#btn-new-note', '#btn-list-settings', '.del-note', '#btn-drive', '#btn-sync', '.note-card .thumb', '.note-card .meta',
   '#btn-back', '#btn-prev', '#btn-next', '#page-label', '#btn-export', '#btn-settings',
   '#btn-add-page', '#btn-add-page-before', '#settings-close', '#page-close', '#export-close', '#sync-close',
 ].join(',');

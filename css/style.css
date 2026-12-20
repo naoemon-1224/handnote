@@ -311,6 +311,16 @@ dialog h2 { margin: 0 0 14px; font-size: 18px; }
 .dlg-grid.one { grid-template-columns: 1fr; }
 .dlg-grid + .menu-label { margin-top: 4px; }
 
+/* 設定ダイアログのまとまり(このページ / 新しいノートの初期設定) */
+.set-group { border: 1px solid #dcdce4; border-radius: 12px; padding: 12px 14px 14px; margin-bottom: 14px; }
+.set-group h3 { margin: 0; font-size: 15px; }
+.set-group .menu-note { margin: 4px 0 0; }
+.set-group .menu-label { margin-top: 10px; }
+.icon-btn { display: flex; align-items: center; justify-content: center; }
+.icon-btn svg { width: 22px; height: 22px; fill: currentColor; display: block; }
+#delete-title { overflow-wrap: anywhere; }
+#delete-note:empty, #delete-status:empty { display: none; }
+
 /* 最後のページでは「›」の代わりに「+」を出す(押すとページを追加) */
 #btn-next.add svg { display: none; }
 #btn-next.add::after { content: '+'; font-size: 24px; font-weight: 500; line-height: 1; }
