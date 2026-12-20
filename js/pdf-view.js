@@ -31,8 +31,9 @@ export async function cacheLib() {
   if (!('caches' in window)) return;
   const cache = await caches.open(LIB_CACHE);
   const list = await (await fetch(LIB + 'files.json')).json();
-  for (const f of list) {
-    if (!(await cache.match(LIB + f))) await cache.add(LIB + f);
+  for (const f of [...list, '../pdf-lib/pdf-lib.esm.min.js']) { // 書き出し用の部品も一緒に
+    const url = new URL(f, LIB).href;
+    if (!(await cache.match(url))) await cache.add(url);
   }
 }
 

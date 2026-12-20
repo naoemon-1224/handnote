@@ -8,7 +8,7 @@
 
 import { PAGE_W, drawPage, pageSize } from './renderer.js';
 
-const PT_PER_UNIT = 595.28 / PAGE_W; // A4 幅 595.28pt をページ幅 1000 に対応させる
+export const PT_PER_UNIT = 595.28 / PAGE_W; // A4 幅 595.28pt をページ幅 1000 に対応させる
 
 // 数値を PDF 用の短い文字列に(小数2桁)
 function num(n) {
@@ -117,10 +117,11 @@ export async function makePdf(pages, title = '') {
     const ctx = new PdfContext();
     // 用紙サイズはページの向きに合わせる(縦: A4縦 / 横: A4横)
     const size = pageSize(pages[i]);
-    const MEDIA_W = size.w * PT_PER_UNIT, MEDIA_H = size.h * PT_PER_UNIT;
+    const pt = pages[i].size ? pages[i].size.pt : PT_PER_UNIT; // PDF のノートに足した白紙は、元の PDF と同じ大きさ
+    const MEDIA_W = size.w * pt, MEDIA_H = size.h * pt;
     // ページ座標(左上原点・下向き)→ PDF 座標(左下原点・上向き)
     // (倍率は小数2桁に丸めるとずれるので、ここだけ桁数を多く書く)
-    const k = PT_PER_UNIT.toFixed(6);
+    const k = pt.toFixed(6);
     ctx.ops.push(`${k} 0 0 -${k} 0 ${num(MEDIA_H)} cm`);
     drawPage(ctx, pages[i]);
     const { data, filter } = await deflate(ctx.ops.join('\n'));

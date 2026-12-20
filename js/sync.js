@@ -5,11 +5,14 @@
 
 import * as db from './db.js';
 import { makePdf } from './pdf.js';
+import { annotatePdf } from './pdf-annotate.js';
 import { loadPages, noteToBackup, importBackup } from './backup.js';
 
 const LS_SYNC = 'handnote.sync';
 const LS_SYNCED = 'handnote.synced'; // ノートID → 送信済みの更新日時
 const TIMEOUT_MS = 30000;
+const PDF_TIMEOUT_MS = 180000;        // PDF のノートは大きいので長めに待つ
+const MAX_PDF = 200 * 1024 * 1024;    // サーバーが受け付ける大きさ(server/handnote_server.py の MAX_BODY)
 
 export function getSyncSettings() {
   try {
@@ -43,13 +46,13 @@ function markSynced(note) {
 }
 
 // サーバーの API を呼ぶ
-async function api(path, { method = 'GET', body = null, type = null } = {}) {
+async function api(path, { method = 'GET', body = null, type = null, timeout = TIMEOUT_MS } = {}) {
   const s = getSyncSettings();
   if (!s.url || !s.token) throw new Error('PCのアドレスと合言葉を設定してください');
   const headers = { 'X-Token': s.token };
   if (type) headers['Content-Type'] = type;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), timeout);
   let res;
   try {
     res = await fetch(s.url + path, { method, body, headers, signal: ctrl.signal, cache: 'no-store' });
@@ -71,15 +74,27 @@ export async function ping() {
 }
 
 // 1ノートを送信: バックアップ(JSON)と PDF
+// 戻り値: PDF を送れなかった場合の理由(送れたら空)
 export async function uploadNote(note) {
   const pages = await loadPages(note);
   const backup = await noteToBackup(note, pages);
   const q = `?id=${encodeURIComponent(note.id)}&title=${encodeURIComponent(note.title)}`;
   await api('/api/backup' + q, { method: 'PUT', body: JSON.stringify(backup), type: 'application/json' });
-  if (note.type === 'pdf') { markSynced(note); return; } // 書き込み入りPDFの書き出しはまだ無いので、書き込みデータだけ送る
-  const pdf = await makePdf(pages, note.title);
-  await api('/api/pdf' + q, { method: 'PUT', body: pdf, type: 'application/pdf' });
+  let pdf = null, skipped = '';
+  if (note.type === 'pdf') {
+    try {
+      pdf = await annotatePdf(await db.getFileBlob(note.pdf.file), pages, note.pdf.pages);
+      if (pdf.size > MAX_PDF) { pdf = null; skipped = 'PDFが200MBを超えています'; }
+    } catch (err) {
+      if (!err.unsupported) throw err;
+      skipped = err.message; // やり直しても同じなので、書き込みデータだけで送信済みにする
+    }
+  } else {
+    pdf = await makePdf(pages, note.title);
+  }
+  if (pdf) await api('/api/pdf' + q, { method: 'PUT', body: pdf, type: 'application/pdf', timeout: note.pdf ? PDF_TIMEOUT_MS : TIMEOUT_MS });
   markSynced(note);
+  return skipped;
 }
 
 // 前回の送信以降に変更があったノートをすべて送る

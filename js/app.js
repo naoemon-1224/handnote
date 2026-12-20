@@ -10,6 +10,7 @@ import { GOOGLE_CLIENT_ID } from './config.js';
 import * as auth from './google-auth.js';
 import * as drive from './drive-sync.js';
 import * as auto from './drive-auto.js';
+import { annotatePdf, extractPdfPage } from './pdf-annotate.js';
 import { PdfSource, PdfBackdrop, inspectPdf, cacheLib } from './pdf-view.js';
 
 // ペンの色と太さ(太さはページ座標の単位。ページ幅=1000)
@@ -210,7 +211,7 @@ async function openNote(id, startPage = 0) {
   if (!n) return showList();
   closePdf();
   note = n;
-  if (note.type === 'pdf') { const id = note.pdf.file; pdf = new PdfSource(() => db.getFileBlob(id)); }
+  if (note.type === 'pdf') { const id = note.pdf.file; pdf = new PdfSource(() => db.getFileBlob(id)); cachePdfLib(); }
   renderCloud();
   changedSinceOpen = false;
   editor.clearHistories();
@@ -219,6 +220,14 @@ async function openNote(id, startPage = 0) {
   $('list-screen').hidden = true;
   $('editor-screen').hidden = false;
   await goToPage(Math.min(startPage, note.pages.length - 1));
+}
+
+// PDF の表示・書き出しに使うファイルを、裏で端末に置いておく(起動ごとに1回確かめる)
+let libCached = false;
+function cachePdfLib() {
+  if (libCached) return;
+  libCached = true;
+  cacheLib().catch((err) => { libCached = false; console.warn('PDF用ファイルのキャッシュに失敗', err); });
 }
 
 function closePdf() {
@@ -619,10 +628,8 @@ const exportDialog = $('export-dialog');
 $('btn-export').addEventListener('click', () => {
   $('export-share').hidden = true;
   setStatus($('export-status'), '');
-  // PDF のノートで、まだ対応していない書き出しは選べないようにする
-  for (const b of exportDialog.querySelectorAll('[data-export]')) {
-    b.disabled = !!pdf && !['png-page', 'json'].includes(b.dataset.export);
-  }
+  // PDF のノートはページ数が多く、全ページの画像を作るとメモリが足りなくなるので選べないようにする
+  exportDialog.querySelector('[data-export="png-all"]').disabled = !!pdf;
   $('export-pdf-note').hidden = !pdf;
   exportDialog.showModal();
 });
@@ -646,9 +653,12 @@ async function runExport(kind) {
     let files;
     if (kind === 'pdf') {
       const pages = await loadPages(note);
-      files = [new File([await makePdf(pages, note.title)], base + '.pdf', { type: 'application/pdf' })];
+      if (pdf) await pdf.trim(); // 表示用に読み込んだ分を手放してから作る
+      const data = pdf ? await annotatePdf(await db.getFileBlob(note.pdf.file), pages, note.pdf.pages) : await makePdf(pages, note.title);
+      files = [new File([data], base + '.pdf', { type: 'application/pdf' })];
     } else if (kind === 'pdf-page') {
-      files = [new File([await makePdf([page], note.title)], `${base}_p${pageIndex + 1}.pdf`, { type: 'application/pdf' })];
+      const data = page.pdf ? await extractPdfPage(await db.getFileBlob(note.pdf.file), page, note.title) : await makePdf([page], note.title);
+      files = [new File([data], `${base}_p${pageIndex + 1}.pdf`, { type: 'application/pdf' })];
     } else if (kind === 'png-page') {
       const c = await renderPage(page, PNG_WIDTH, (bd) => renderPageCanvas(page, PNG_WIDTH, bd));
       files = [new File([await canvasToBlob(c)], `${base}_p${pageIndex + 1}.png`, { type: 'image/png' })];
@@ -667,8 +677,8 @@ async function runExport(kind) {
       files = [new File([data], base + '.json', { type: 'application/json' })];
     } else if (kind === 'pc') {
       setStatus(status, 'PCへ送信中…');
-      await sync.uploadNote(note);
-      setStatus(status, 'PCへ送信しました(PDF + バックアップ)');
+      const skipped = await sync.uploadNote(note);
+      setStatus(status, skipped ? `書き込みのデータだけをPCへ送信しました(${skipped})` : 'PCへ送信しました(PDF + バックアップ)');
       return;
     }
     const size = files.reduce((n, f) => n + f.size, 0);
@@ -732,7 +742,7 @@ async function importPdf(file) {
     } catch (err) {
       throw err && err.name === 'QuotaExceededError' ? new Error('端末の保存領域が足りません') : err;
     }
-    cacheLib().catch((err) => console.warn('PDF表示用ファイルのキャッシュに失敗', err));
+    cachePdfLib();
     pdfDialog.close();
     await openNote(n.id);
     auto.noteChanged();
