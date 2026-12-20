@@ -46,7 +46,9 @@ js/drive-sync.js        Drive との同期の手順・競合の判定
 js/drive-auto.js        Drive への自動保存(編集が止まって5秒後)
 js/note-format.js       Drive に置く JSON とアプリ内の形式の変換
 js/pdf-view.js          PDF の読み込みと表示(PDF.js を使う)
+js/pdf-annotate.js      元の PDF に書き込みを重ねて書き出す(pdf-lib を使う)
 lib/pdfjs/              PDF.js 6.5.438(legacy 版)と日本語などの文字データ。npm の pdfjs-dist から必要な分だけ
+lib/pdf-lib/            @cantoo/pdf-lib 2.11.1(npm の配布物そのまま)
 js/palette.js           フローティング式の道具パレット(移動・吸着・折りたたみ)
 js/sync.js              PC の同期サーバーとの通信
 server/handnote_server.py  PC 側の同期サーバー(Python 標準ライブラリのみ)
@@ -182,9 +184,12 @@ JSON を読み込んだ時、同じノートがアプリにもある場合は **
 
 - Drive に接続していれば、PDF のノートも Drive に保存されます。ノートを削除すると PDF 本体も端末から消えますが、Drive に保存済みなら「戻す」で戻せます
 - ページ番号をタップすると、ページ番号を指定して移動できます。足した白紙は、その時に開いていたページと同じ大きさになります
-- パスワード付きの PDF は取り込めません。書き込み入りの PDF の書き出しは今後の版で対応します
+- パスワード付きの PDF は取り込めません
+- 共有ボタンの「PDF(全ページ)」で、元の PDF に書き込みを重ねたファイルを作れます。足した白紙や削除したページも反映します。iPad(第9世代)で 200MB まで動くことを確認済みです
+- **書き出した PDF には、削除したページの中身もデータとして残ります**(画面には出ません)。見せたくないページがある時は、「このページ」の PDF で必要なページだけを書き出してください
+- 編集や印刷が制限された(暗号化された)PDF は、書き込めますが PDF では書き出せません。「このページ」の PNG は使えます
 - 保存領域の保護の状態と使用量は、編集画面の歯車で確認できます
-- `lib/` の中身を入れ替えた時は、`sw.js` と `js/pdf-view.js` の `LIB_CACHE` の番号を両方上げ、`lib/pdfjs/files.json` を更新してください
+- `lib/` の中身を入れ替えた時は、`sw.js` と `js/pdf-view.js` の `LIB_CACHE` の番号を両方上げ、PDF.js なら `lib/pdfjs/files.json` も更新してください
 
 ## Googleドライブに保存・読み込み
 
