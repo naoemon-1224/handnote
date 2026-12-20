@@ -24,7 +24,7 @@ function rgb(color) {
 }
 
 // canvas の 2D コンテキストの代わりに PDF の描画命令を溜めるクラス
-class PdfContext {
+export class PdfContext {
   constructor() {
     this.ops = [];
     this.pathOpen = false; // 塗り/線を引く前のパスがあるか
@@ -75,7 +75,7 @@ function pdfTextHex(s) {
 }
 
 // deflate 圧縮(対応していないブラウザでは圧縮しない)
-async function deflate(text) {
+export async function deflate(text) {
   const bytes = new TextEncoder().encode(text);
   if (typeof CompressionStream === 'undefined') return { data: bytes, filter: '' };
   const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'));
