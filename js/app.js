@@ -133,12 +133,46 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 window.addEventListener('pagehide', flush);
 
 // ===== ノート一覧画面 =====
+
+// サムネイルは、画面に入った(近づいた)ものから読み込む
+const thumbJobs = new WeakMap(); // サムネイルの要素 → ノート
+const thumbSeen = new Set();     // 一度出したもの。一覧を作り直すたびにフェードして、ちらつくのを防ぐ
+const thumbObserver = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue;
+    thumbObserver.unobserve(target);
+    showThumb(target, thumbJobs.get(target));
+  }
+}, { root: $('note-grid'), rootMargin: '200px 0px' });
+
+const thumbKey = (n) => `${n.id}:${n.updated}`;
+
+function lazyThumb(el, n) {
+  if (!thumbSeen.has(thumbKey(n))) el.classList.add('loading');
+  thumbJobs.set(el, n);
+  thumbObserver.observe(el);
+}
+
+async function showThumb(el, n) {
+  const url = URL.createObjectURL(n.thumb);
+  thumbUrls.push(url);
+  el.style.backgroundImage = `url("${url}")`;
+  if (!el.classList.contains('loading')) return;
+  const img = new Image();
+  img.src = url;
+  await img.decode().catch(() => {}); // 読めなくても、隠したままにはしない
+  if (!el.isConnected) return;        // 待っている間に一覧が作り直された
+  thumbSeen.add(thumbKey(n));
+  el.classList.remove('loading');
+}
+
 async function showList() {
   $('editor-screen').hidden = true;
   $('list-screen').hidden = false;
   localStorage.removeItem(LS_LAST);
 
   const notes = await db.listNotes();
+  thumbObserver.disconnect();
   thumbUrls.forEach((u) => URL.revokeObjectURL(u));
   thumbUrls = [];
   const grid = $('note-grid');
@@ -151,11 +185,7 @@ async function showList() {
 
     const thumb = document.createElement('div');
     thumb.className = 'thumb';
-    if (n.thumb) {
-      const url = URL.createObjectURL(n.thumb);
-      thumbUrls.push(url);
-      thumb.style.backgroundImage = `url("${url}")`;
-    }
+    if (n.thumb) lazyThumb(thumb, n);
     thumb.addEventListener('click', () => openNote(n.id));
 
     const meta = document.createElement('div');
@@ -565,9 +595,9 @@ let toastTimer = 0;
 function toast(msg, ms = 2500) {
   const el = $('toast');
   el.textContent = msg;
-  el.hidden = false;
+  el.classList.add('show'); // 出し入れの動きは CSS
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
 // ファイル名に使えない文字を置き換える
@@ -906,7 +936,8 @@ auto.initAutoSave({
   canReplace: (id) => !note || note.id !== id,
   onState: (s) => {
     const btn = $('btn-cloud');
-    btn.className = 'cloud ' + s.kind;
+    const still = s.kind === 'saving' && btn.classList.contains('still'); // 同じ保存の間は、点滅を止めたままにする
+    btn.className = 'cloud ' + s.kind + (still ? ' still' : '');
     btn.title = s.kind === 'off' ? '' : CLOUD_TEXT[s.kind](s);
     renderCloud();
     $('btn-drive').textContent = s.kind !== 'off' && s.unsaved ? `Googleドライブ(未保存 ${s.unsaved})` : 'Googleドライブ';
@@ -920,6 +951,16 @@ auto.initAutoSave({
     if (driveDialog.open && !driveBusy) await renderDriveData();
   },
 });
+// 書き始めたら、保存中の点滅を止める(書いている最中に何かが動かないように)
+$('canvas-wrap').addEventListener('pointerdown', () => {
+  const cl = $('btn-cloud').classList;
+  if (cl.contains('saving')) cl.add('still');
+}, { capture: true, passive: true });
+// iPad の Safari は、touchstart を受け取る要素の中でないと :active(押し込みの見た目)が効かないことがある。
+// キャンバスの入力には関わらないよう、ボタンのある場所にだけ付ける
+for (const el of document.querySelectorAll('.list-header, .note-grid, .topbar, #palette, dialog')) {
+  el.addEventListener('touchstart', () => {}, { passive: true });
+}
 function renderCloud() {
   $('btn-cloud').hidden = auto.getAutoState().kind === 'off';
 }

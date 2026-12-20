@@ -60,6 +60,7 @@ button.primary { background: #26468c; color: #fff; border-color: #26468c; }
   padding: 20px;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  grid-auto-rows: max-content;   /* ノートが多い時に、カードが縦につぶれないようにする */
   gap: 20px;
   align-content: start;
 }
@@ -334,3 +335,84 @@ button:disabled { opacity: .4; }
 /* display を指定しているクラスより hidden を優先する */
 .seg[hidden], .menu-label[hidden], .menu-note[hidden] { display: none; }
 #storage-info { white-space: pre-line; }
+
+/* ===== 動き(アニメーション) =====
+   - 動かすのは transform と opacity だけ(選択中のボタンの背景色だけは例外)。時間は 0.12〜0.25秒
+   - 書き味を落とさないため、キャンバス(.canvas-wrap と中の canvas)とパレットの移動には付けない */
+
+/* 1. ボタンの押し込み。横に長いボタンは、同じ率だと縮みすぎて見えるので控えめにする */
+button { position: relative; transition: transform .12s ease-out; }
+button:not(:disabled):active { transform: scale(.97); }
+.pill button:not(:disabled):active, .round-btn:not(:disabled):active,
+.title-btn:not(:disabled):active, .pal button:not(:disabled):active { transform: scale(.92); }
+/* 縮んだ分だけ、押せる範囲を元の大きさに保つ(端を押した時にタップが外れるのを防ぐ) */
+button:not(:disabled):active::before { content: ''; position: absolute; inset: -4.5%; }
+
+/* 2. 選択の切り替え。リングは box-shadow を動かさず、重ねた枠(::after)の opacity で出す */
+.width-btn, .seg button { transition: transform .12s ease-out, background-color .18s ease-out; }
+.pal .color-btn.active, .pal .width-btn.active { box-shadow: none; }
+.color-btn::after, .width-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px #26468c;
+  opacity: 0;
+  transition: opacity .18s ease-out;
+  pointer-events: none;
+}
+.color-btn.active::after, .width-btn.active::after { opacity: 1; }
+
+/* 3. トースト。.show を付けると浮き上がって出て、外すとその場で消える */
+.toast {
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, 12px);
+  transition: opacity .2s ease-out, transform 0s .2s, visibility 0s .2s;
+}
+.toast.show {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+  transition: opacity .2s ease-out, transform .2s ease-out;
+}
+
+/* 4. ダイアログを開く時(閉じる時は動かさない) */
+dialog[open] { animation: dialog-in .18s ease-out; }
+dialog[open]::backdrop { animation: fade-in .18s ease-out; }
+@keyframes dialog-in { from { opacity: 0; transform: scale(.96); } }
+@keyframes fade-in { from { opacity: 0; } }
+
+/* 5. 雲のボタン: 保存中は点をゆっくり点滅。書き始めたら止める(.still は app.js が付ける) */
+.cloud.saving i { animation: cloud-blink .9s ease-in-out infinite alternate; }
+.cloud.saving.still i { animation: none; }
+@keyframes cloud-blink { to { opacity: .25; } }
+
+/* 6. 一覧画面と編集画面の切り替え。キャンバスを動かさないよう、画面の上に重ねた背景色の幕を消していく
+   (hidden が外れて画面が出るたびに、自動で最初から動く) */
+.screen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: #e9e9ee;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  animation: veil-out .16s ease-out;
+}
+@keyframes veil-out { from { opacity: 1; visibility: visible; } to { opacity: 0; visibility: visible; } }
+
+/* 7. 一覧のサムネイル。読み込み終わったらフェードで出す(.loading は app.js が付け外しする) */
+.note-card .thumb { transition: opacity .2s ease-out; }
+.note-card .thumb.loading { opacity: 0; }
+
+/* 端末の設定で「視差効果を減らす」がオンの時は、動きをほぼ無くす */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, dialog[open]::backdrop {
+    animation: none !important;
+    transition-duration: .01ms !important;
+    transition-delay: 0s !important;
+  }
+  button:not(:disabled):active { transform: none !important; }
+}
