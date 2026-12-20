@@ -76,6 +76,7 @@ export async function uploadNote(note) {
   const backup = await noteToBackup(note, pages);
   const q = `?id=${encodeURIComponent(note.id)}&title=${encodeURIComponent(note.title)}`;
   await api('/api/backup' + q, { method: 'PUT', body: JSON.stringify(backup), type: 'application/json' });
+  if (note.type === 'pdf') { markSynced(note); return; } // 書き込み入りPDFの書き出しはまだ無いので、書き込みデータだけ送る
   const pdf = await makePdf(pages, note.title);
   await api('/api/pdf' + q, { method: 'PUT', body: pdf, type: 'application/pdf' });
   markSynced(note);

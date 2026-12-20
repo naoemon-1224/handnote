@@ -7,7 +7,9 @@ export const PAGE_H = 1414;
 // ページの大きさ(向きを反映)。page.orient === 'landscape' なら横向き(1414 × 1000)。
 // 古いデータには orient が無いので、無ければ縦向きとして扱う。
 // 単位は縦でも横でも同じなので、向きを変えても線の大きさ・位置は変わらない。
+// PDF のノートのページは大きさがまちまちなので、page.size = { w, h, pt } に持つ(pt = 1あたりのポイント数)。
 export function pageSize(page) {
+  if (page && page.size) return { w: page.size.w, h: page.size.h };
   return page && page.orient === 'landscape' ? { w: PAGE_H, h: PAGE_W } : { w: PAGE_W, h: PAGE_H };
 }
 
@@ -105,9 +107,10 @@ export function drawBackground(ctx, bg, size = { w: PAGE_W, h: PAGE_H }) {
 }
 
 // ページ全体(背景 + 全ストローク)を描く。ctx はページ座標に変換済みであること
-export function drawPage(ctx, page) {
+// backdrop: 線の下に敷く PDF(draw(ctx, size) を持つもの)。無ければ白紙・罫線を描く
+export function drawPage(ctx, page, backdrop = null) {
   const size = pageSize(page);
-  drawBackground(ctx, page.bg, size);
+  if (backdrop) backdrop.draw(ctx, size); else drawBackground(ctx, page.bg, size);
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, 0, size.w, size.h);
@@ -120,14 +123,14 @@ export function drawPage(ctx, page) {
 
 // ページを指定幅の画像(canvas)にする。サムネイルや書き出しに使う
 // widthPx は「縦向きの時の幅」。横向きのページは長い辺が同じくらいになるよう、同じ倍率で描く
-export function renderPageCanvas(page, widthPx) {
+export function renderPageCanvas(page, widthPx, backdrop = null) {
   const size = pageSize(page);
-  const scale = widthPx / PAGE_W;
+  const scale = Math.min(widthPx / PAGE_W, Math.sqrt(16e6 / (size.w * size.h))); // 極端に長いページで巨大な画像にしない
   const c = document.createElement('canvas');
   c.width = Math.round(size.w * scale);
   c.height = Math.round(size.h * scale);
   const ctx = c.getContext('2d');
   ctx.scale(scale, scale);
-  drawPage(ctx, page);
+  drawPage(ctx, page, backdrop);
   return c;
 }

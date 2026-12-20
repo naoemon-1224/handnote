@@ -4,12 +4,15 @@
 //   notes ストア: { id, type: 'blank'|'pdf', title, created, updated, pages: [ページIDの配列(並び順)], thumb: Blob|null }
 //   pages ストア: { id, noteId, bg: 'blank'|'lined'|'grid', orient, updated, strokes: [ストローク] }
 //     updated はページの更新日時。v1 で作ったページには無いことがある(0 とみなす)
+//     PDF のノートでは加えて pdf: 元PDFのページ番号(1始まり。足した白紙には無い), size: { w, h, pt }
+//   PDF のノートには pdf: { file: files のID, name, size: バイト数, pages: ページ数 } が付く
+//   files ストア: { id, blob }  取り込んだ PDF 本体。競合コピーどうしは同じものを共有する
 //   sync ストア:  Drive と最後に同期した時点の記録(アカウント × ノートごと)。中身は drive-sync.js を参照
 //   ストローク:   { c: 色, w: 基準の太さ, pts: Float32Array [x, y, 筆圧, 時刻, ...] }
 // 座標は画像ではなくベクター(点列)のまま保存する。
 
 const DB_NAME = 'handnote';
-const DB_VERSION = 2; // 2: ノートの種類(type)と sync ストアを追加
+const DB_VERSION = 3; // 2: ノートの種類(type)と sync ストアを追加 / 3: files ストア(PDF 本体)を追加
 let dbPromise = null;
 
 function openDB() {
@@ -21,6 +24,7 @@ function openDB() {
         if (!db.objectStoreNames.contains('notes')) db.createObjectStore('notes', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('pages')) db.createObjectStore('pages', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('sync')) db.createObjectStore('sync', { keyPath: 'key' });
+        if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' });
         // v1 → v2: 既存のノートに種類を付ける。手書きデータ(pages)には触らない。
         // 途中で失敗した場合は更新全体が取り消され、元の状態に戻る
         if (ev.oldVersion === 1) {
@@ -112,7 +116,16 @@ export async function save({ note, pages = [] }) {
 // Drive に保存済みのノートなら「この端末では削除した」と記録し、読み込みで勝手に戻らないようにする
 export async function deleteNote(note) {
   const db = await openDB();
-  const tx = db.transaction(['notes', 'pages', 'sync'], 'readwrite');
+  const tx = db.transaction(['notes', 'pages', 'sync', 'files'], 'readwrite');
+  const finished = complete(tx);
+  if (note.pdf) {
+    // PDF 本体も同時に消す。同じ PDF を使う競合コピーが残っている間は消さない
+    const id = note.pdf.file;
+    tx.objectStore('notes').getAll().onsuccess = (e) => {
+      const shared = e.target.result.some((n) => n.id !== note.id && n.pdf && n.pdf.file === id);
+      if (!shared) tx.objectStore('files').delete(id);
+    };
+  }
   tx.objectStore('notes').delete(note.id);
   for (const pid of note.pages) tx.objectStore('pages').delete(pid);
   tx.objectStore('sync').openCursor().onsuccess = (e) => {
@@ -121,7 +134,37 @@ export async function deleteNote(note) {
     if (cur.value.noteId === note.id) cur.update({ ...cur.value, hidden: true, title: note.title });
     cur.continue();
   };
-  await complete(tx);
+  await finished;
+}
+
+// ===== PDF =====
+
+// 取り込んだ PDF からノートを作る。本体・ノート・全ページをまとめて保存する(途中で失敗したら何も残らない)
+// sizes: [{ w, h, pt }](元PDFのページ順)
+export async function createPdfNote(title, file, sizes, thumb) {
+  const db = await openDB();
+  const now = Date.now();
+  const note = {
+    id: uid(), type: 'pdf', title, created: now, updated: now, pages: [], thumb,
+    pdf: { file: uid(), name: file.name, size: file.size, pages: sizes.length },
+  };
+  const pages = sizes.map((size, i) => ({
+    ...newPage(note.id, 'blank', size.w > size.h ? 'landscape' : 'portrait'), pdf: i + 1, size,
+  }));
+  note.pages = pages.map((p) => p.id);
+  const tx = db.transaction(['notes', 'pages', 'files'], 'readwrite');
+  const finished = complete(tx);
+  tx.objectStore('files').put({ id: note.pdf.file, blob: new Blob([file], { type: 'application/pdf' }) });
+  tx.objectStore('notes').put(note);
+  for (const p of pages) tx.objectStore('pages').put(p);
+  await finished;
+  return note;
+}
+
+export async function getFileBlob(id) {
+  const db = await openDB();
+  const f = await done(db.transaction('files').objectStore('files').get(id));
+  return f ? f.blob : null;
 }
 
 // ===== 同期用 =====

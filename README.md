@@ -45,6 +45,8 @@ js/drive-api.js         Google Drive API との通信
 js/drive-sync.js        Drive との同期の手順・競合の判定
 js/drive-auto.js        Drive への自動保存(編集が止まって5秒後)
 js/note-format.js       Drive に置く JSON とアプリ内の形式の変換
+js/pdf-view.js          PDF の読み込みと表示(PDF.js を使う)
+lib/pdfjs/              PDF.js 6.5.438(legacy 版)と日本語などの文字データ。npm の pdfjs-dist から必要な分だけ
 js/palette.js           フローティング式の道具パレット(移動・吸着・折りたたみ)
 js/sync.js              PC の同期サーバーとの通信
 server/handnote_server.py  PC 側の同期サーバー(Python 標準ライブラリのみ)
@@ -173,6 +175,16 @@ PDF は線がベクターのまま入るので、拡大してもきれいでフ�
 JSON を読み込んだ時、同じノートがアプリにもある場合は **更新日時が新しい方** を残します。
 
 ※ Safari は「ボタンを押した直後」しか共有シートを開けないため、「作成」→「共有・保存する」の2段階にしています。
+
+## PDF に書き込む
+
+一覧画面の「PDF取り込み」で選ぶと、PDF 1つが新しいノートになります。元の PDF は書き換えません。
+
+- **PDF のノートは、まだ Drive に保存されません(端末の中だけ)。** ノートを削除すると PDF 本体も端末から消えます
+- ページ番号をタップすると、ページ番号を指定して移動できます。足した白紙は、その時に開いていたページと同じ大きさになります
+- パスワード付きの PDF は取り込めません。書き込み入りの PDF の書き出しは今後の版で対応します
+- 保存領域の保護の状態と使用量は、編集画面の歯車で確認できます
+- `lib/` の中身を入れ替えた時は、`sw.js` と `js/pdf-view.js` の `LIB_CACHE` の番号を両方上げ、`lib/pdfjs/files.json` を更新してください
 
 ## Googleドライブに保存・読み込み
 

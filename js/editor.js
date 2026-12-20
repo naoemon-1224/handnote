@@ -50,6 +50,8 @@ export class Editor {
 
     // 表示中のページ
     this.page = null;
+    this.backdrop = null;       // 線の下に敷く PDF(PdfBackdrop)
+    this.backdropTimer = 0;
     this.histories = new Map(); // ページID → { undo: [], redo: [] }
 
     // 表示位置: 画面座標 = ページ座標 × s + (x, y)
@@ -76,8 +78,9 @@ export class Editor {
 
   // ===== ページ・ツール =====
 
-  setPage(page) {
+  setPage(page, backdrop = null) {
     this.endPen();
+    this.setBackdrop(backdrop);
     const oldSize = this.size;
     this.page = page;
     this.size = pageSize(page);
@@ -88,6 +91,28 @@ export class Editor {
     this.clampView();
     this.render();
     this.emitHistory();
+  }
+
+  setBackdrop(backdrop) {
+    clearTimeout(this.backdropTimer);
+    if (this.backdrop) this.backdrop.dispose();
+    this.backdrop = backdrop;
+  }
+
+  // PDF の画像ができた時に呼ばれる
+  redraw() { this.needsBase = true; this.schedule(); }
+
+  // ペンで書いている・指で動かしている最中か
+  isBusy() { return !!(this.pen || this.gesture); }
+
+  // 操作が止まったら、今の拡大率に合った PDF の画像を用意する
+  requestBackdrop() {
+    clearTimeout(this.backdropTimer);
+    this.backdropTimer = setTimeout(() => {
+      if (!this.backdrop || !this.w) return;
+      if (this.isBusy()) return this.requestBackdrop();
+      this.backdrop.request(this.view, this.w, this.h, this.dpr);
+    }, 100);
   }
 
   // ノートを閉じた時など、元に戻す履歴を捨てる
@@ -104,6 +129,8 @@ export class Editor {
   // ページの向きを変える('portrait' / 'landscape')。線の座標はそのまま
   setOrientation(orient) {
     this.page.orient = orient;
+    const z = this.page.size; // PDF のノートに足した白紙: 大きさはそのままで縦横を入れ替える
+    if (z && (z.w > z.h) !== (orient === 'landscape')) this.page.size = { ...z, w: z.h, h: z.w };
     this.size = pageSize(this.page);
     if (this.w) { this.fitWidth(); this.clampView(); }
     this.render();
@@ -194,7 +221,8 @@ export class Editor {
     ctx.fillStyle = BG_COLOR;
     ctx.fillRect(0, 0, this.base.width, this.base.height);
     this.applyView(ctx);
-    drawPage(ctx, this.page);
+    drawPage(ctx, this.page, this.backdrop);
+    if (this.backdrop) this.requestBackdrop();
     // ページの縁取り
     ctx.lineWidth = 1 / this.view.s;
     ctx.strokeStyle = '#c4c4cc';

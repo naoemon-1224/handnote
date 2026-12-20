@@ -9,7 +9,7 @@
 import * as db from './db.js';
 import { renderPageCanvas } from './renderer.js';
 
-const THUMB_WIDTH = 240;
+export const THUMB_WIDTH = 240;
 
 // 数値を丸めてファイルを小さくする(座標は小数2桁、筆圧は3桁、時刻は整数)
 function packPts(pts) {
@@ -35,11 +35,14 @@ export async function noteToBackup(note, pages) {
   return {
     format: 'handnote-note',
     version: 1,
-    note: { id: note.id, type: note.type || 'blank', title: note.title, created: note.created, updated: note.updated, pages: note.pages },
+    note: { id: note.id, type: note.type || 'blank', title: note.title, created: note.created, updated: note.updated, pages: note.pages,
+      ...(note.pdf ? { pdf: note.pdf } : {}) }, // PDF 本体は含まない(書き込みだけ)
     pages: pages.map((p) => ({
       id: p.id,
       bg: p.bg,
       orient: p.orient || 'portrait',
+      ...(p.size ? { size: p.size } : {}),
+      ...(p.pdf ? { pdf: p.pdf } : {}),
       strokes: p.strokes.map((s) => ({ c: s.c, w: s.w, pts: packPts(s.pts) })),
     })),
   };
@@ -54,8 +57,8 @@ export async function allNotesBackup() {
 }
 
 // 1ページ目からサムネイル画像を作る
-export async function makeThumb(page) {
-  const canvas = renderPageCanvas(page, THUMB_WIDTH);
+export async function makeThumb(page, backdrop = null) {
+  const canvas = renderPageCanvas(page, THUMB_WIDTH, backdrop);
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
   canvas.width = canvas.height = 0; // メモリ解放
   return blob;
@@ -84,6 +87,8 @@ export async function importBackup(data) {
       noteId: src.id,
       bg: p.bg || 'blank',
       orient: p.orient === 'landscape' ? 'landscape' : 'portrait',
+      ...(p.size ? { size: p.size } : {}),
+      ...(p.pdf ? { pdf: p.pdf } : {}),
       updated: now, // 中身が入れ替わったので、Drive へ送り直す対象にする
       strokes: p.strokes.map((s) => ({ c: s.c, w: s.w, pts: new Float32Array(s.pts) })),
     }));
@@ -94,7 +99,8 @@ export async function importBackup(data) {
       created: src.created,
       updated: src.updated,
       pages: pages.map((p) => p.id),
-      thumb: pages.length ? await makeThumb(pages[0]) : null,
+      thumb: existing && src.pdf ? existing.thumb : pages.length ? await makeThumb(pages[0]) : null,
+      ...(src.pdf ? { pdf: src.pdf } : {}),
     };
     await db.putNotes([{ note, pages }]); // 古いページの削除も含めて一度に入れ替える
     if (existing) result.updated++; else result.added++;

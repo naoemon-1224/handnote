@@ -3,13 +3,14 @@ import * as db from './db.js';
 import { Editor } from './editor.js';
 import { renderPageCanvas, pageSize, STRIDE } from './renderer.js';
 import { makePdf } from './pdf.js';
-import { loadPages, noteToBackup, allNotesBackup, importBackup, makeThumb } from './backup.js';
+import { loadPages, noteToBackup, allNotesBackup, importBackup, makeThumb, THUMB_WIDTH } from './backup.js';
 import * as sync from './sync.js';
 import { FloatingPalette } from './palette.js';
 import { GOOGLE_CLIENT_ID } from './config.js';
 import * as auth from './google-auth.js';
 import * as drive from './drive-sync.js';
 import * as auto from './drive-auto.js';
+import { PdfSource, PdfBackdrop, inspectPdf, cacheLib } from './pdf-view.js';
 
 // ペンの色と太さ(太さはページ座標の単位。ページ幅=1000)
 const COLORS = [
@@ -34,6 +35,7 @@ const ERASER_SIZES = [
   { value: 28, label: '大', dot: 22 },
 ];
 const SAVE_DELAY_MS = 800;   // 最後の変更からこの時間後に自動保存
+const PDF_WARN_BYTES = 100 * 1024 * 1024; // これより大きい PDF は取り込む前に確認する
 const PNG_WIDTH = 2000;      // PNG 書き出しの幅(px)。A4 で約240dpi
 const DEFAULT_SETTINGS = {
   tool: 'pen',
@@ -54,6 +56,7 @@ const $ = (id) => document.getElementById(id);
 let note = null;        // 開いているノート
 let page = null;        // 表示中のページ
 let pageIndex = 0;
+let pdf = null;         // 開いているノートの PDF(PdfSource)。PDF のノート以外では null
 let dirty = false;      // 未保存の変更があるか
 let changedSinceOpen = false; // ノートを開いてから変更があったか(サムネイル更新の判定)
 let saveTimer = 0;
@@ -160,7 +163,7 @@ async function showList() {
     name.textContent = n.title;
     const info = document.createElement('div');
     info.className = 'info';
-    info.textContent = `${n.pages.length}ページ ・ ${formatDate(n.updated)}`;
+    info.textContent = `${n.type === 'pdf' ? 'PDF ・ ' : ''}${n.pages.length}ページ ・ ${formatDate(n.updated)}`;
     meta.append(name, info);
     meta.addEventListener('click', () => openNote(n.id));
 
@@ -175,7 +178,10 @@ async function showList() {
     const del = document.createElement('button');
     del.textContent = '削除';
     del.addEventListener('click', async () => {
-      if (!confirm(`「${n.title}」をこの端末から削除しますか?\nDriveに保存していない内容は元に戻せません。`)) return;
+      const warn = n.type === 'pdf'
+        ? '取り込んだPDFも端末から消えます。PDFのノートはまだDriveに保存されないため、元に戻せません。'
+        : 'Driveに保存していない内容は元に戻せません。';
+      if (!confirm(`「${n.title}」をこの端末から削除しますか?\n${warn}`)) return;
       await db.deleteNote(n);
       auto.refresh();
       showList();
@@ -204,7 +210,10 @@ $('btn-new-note').addEventListener('click', async () => {
 async function openNote(id, startPage = 0) {
   const n = await db.getNote(id);
   if (!n) return showList();
+  closePdf();
   note = n;
+  if (note.type === 'pdf') { const id = note.pdf.file; pdf = new PdfSource(() => db.getFileBlob(id)); }
+  renderCloud();
   changedSinceOpen = false;
   editor.clearHistories();
   editor.resetView();
@@ -212,6 +221,29 @@ async function openNote(id, startPage = 0) {
   $('list-screen').hidden = true;
   $('editor-screen').hidden = false;
   await goToPage(Math.min(startPage, note.pages.length - 1));
+}
+
+function closePdf() {
+  editor.setBackdrop(null);
+  if (pdf) pdf.close();
+  pdf = null;
+}
+
+// ページの下に敷く PDF の表示。PDF のページでなければ null
+function backdropFor(p) {
+  if (!pdf || !p.pdf) return null;
+  return new PdfBackdrop(pdf, p.pdf, pageSize(p), { onUpdate: () => editor.redraw(), isBusy: () => editor.isBusy() });
+}
+
+// ページ1枚を画像にする(サムネイル・PNG 用)。PDF のページは PDF も描く
+async function renderPage(p, widthPx, render) {
+  if (!pdf || !p.pdf) return render(null);
+  const c = await pdf.renderWidth(p.pdf, (widthPx * pageSize(p).w) / 1000);
+  try {
+    return await render({ draw: (ctx, size) => ctx.drawImage(c, 0, 0, size.w, size.h) });
+  } finally {
+    c.width = c.height = 0;
+  }
 }
 
 async function goToPage(index) {
@@ -222,9 +254,10 @@ async function goToPage(index) {
     note.pages[index] = p.id;
     await db.save({ note, pages: [p] });
   }
+  if (pdf) await pdf.trim();
   page = p;
   pageIndex = index;
-  editor.setPage(page);
+  editor.setPage(page, backdropFor(page));
   updatePageUI();
   localStorage.setItem(LS_LAST, JSON.stringify({ noteId: note.id, page: pageIndex }));
 }
@@ -237,6 +270,10 @@ function updatePageUI() {
   $('btn-next').title = last ? '後ろにページを追加' : '次のページ';
   $('btn-next').classList.toggle('add', last);
   $('page-dialog-title').textContent = `${pageIndex + 1} / ${note.pages.length} ページ`;
+  // PDF のページは、向きも背景も PDF のもの
+  for (const id of ['orient-label', 'orient-group', 'bg-label', 'bg-group']) $(id).hidden = !!page.pdf;
+  $('pdf-page-note').hidden = !page.pdf;
+  $('pdf-page-note').textContent = page.pdf ? `元のPDFの ${page.pdf} ページ目` : '';
   for (const b of $('bg-group').children) b.classList.toggle('active', b.dataset.bg === (page.bg || 'blank'));
   for (const b of $('orient-group').children) b.classList.toggle('active', b.dataset.orient === (page.orient || 'portrait'));
 }
@@ -247,7 +284,7 @@ async function closeNote() {
   if (changedSinceOpen) {
     try {
       const first = pageIndex === 0 ? page : await db.getPage(note.pages[0]);
-      note.thumb = await makeThumb(first);
+      note.thumb = await renderPage(first, THUMB_WIDTH, (bd) => makeThumb(first, bd));
       await db.save({ note });
     } catch (err) {
       console.error(err);
@@ -261,9 +298,11 @@ async function closeNote() {
         .catch((err) => toast('PCへの送信に失敗: ' + err.message, 5000));
     }
   }
+  closePdf();
   note = null;
   page = null;
   editor.clearHistories();
+  renderCloud();
   showList();
   auto.saveSoon(); // 閉じたので、競合していた場合の整理もここでできる
 }
@@ -292,6 +331,7 @@ async function addPage(at) {
   try {
     await flush();
     const p = db.newPage(note.id, page.bg, page.orient || 'portrait'); // 背景と向きは今のページを引き継ぐ
+    if (page.size) p.size = { ...page.size }; // PDF のノートでは、今のページと同じ大きさの白紙にする
     note.pages.splice(at, 0, p.id);
     note.updated = Date.now();
     await db.save({ note, pages: [p] });
@@ -333,10 +373,31 @@ $('btn-next').addEventListener('click', () => turnPage(1));
 const settingsDialog = $('settings-dialog');
 $('btn-settings').addEventListener('click', () => {
   $('set-scribble').checked = settings.scribble;
+  renderStorageInfo();
   settingsDialog.showModal();
 });
 $('settings-close').addEventListener('click', () => settingsDialog.close());
 $('set-scribble').addEventListener('change', (e) => { settings.scribble = e.target.checked; applySettings(); });
+
+// 端末の保存領域の状態
+async function renderStorageInfo() {
+  const el = $('storage-info');
+  el.textContent = '確認中…';
+  try {
+    const st = navigator.storage;
+    const kept = st.persisted ? await st.persisted() : null;
+    const { usage, quota } = st.estimate ? await st.estimate() : {};
+    el.textContent = [
+      kept === null ? '保護: 確認できません'
+        : kept ? '保護: されています(空き容量が減っても、自動では消されません)'
+          : '保護: されていません(空き容量が少ない時などに、消される可能性があります)',
+      usage === undefined ? '' : `使用量: ${formatSize(usage)} / 上限の目安 ${formatSize(quota)}`,
+      'アプリを削除したり、Safariのデータを消去したりすると、保護されていても消えます。',
+    ].filter(Boolean).join('\n');
+  } catch {
+    el.textContent = '確認できませんでした。';
+  }
+}
 
 // ページメニュー(ページ番号をタップ): 背景・追加・削除
 const pageDialog = $('page-dialog');
@@ -372,12 +433,20 @@ function strokesOutside(p, w, h) {
   return false;
 }
 
+$('btn-jump').addEventListener('click', () => {
+  const t = prompt(`移動するページ(1〜${note.pages.length})`, pageIndex + 1);
+  const n = parseInt((t || '').replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)), 10);
+  if (!n) return;
+  pageDialog.close();
+  goToPage(Math.min(note.pages.length, Math.max(1, n)) - 1);
+});
 $('btn-add-page').addEventListener('click', () => { pageDialog.close(); addPage(pageIndex + 1); });
 $('btn-add-page-before').addEventListener('click', () => { pageDialog.close(); addPage(pageIndex); });
 
 $('btn-del-page').addEventListener('click', async () => {
   if (note.pages.length <= 1) { alert('最後の1ページは削除できません。'); return; }
-  if (!confirm(`${pageIndex + 1}ページ目を削除しますか?\n元に戻せません。`)) return;
+  const about = page.pdf ? 'このノートから外します。元のPDFは変わりません。' : '';
+  if (!confirm(`${pageIndex + 1}ページ目を削除しますか?\n${about}元に戻せません。`)) return;
   pageDialog.close();
   clearTimeout(saveTimer);
   dirty = false;
@@ -552,6 +621,11 @@ const exportDialog = $('export-dialog');
 $('btn-export').addEventListener('click', () => {
   $('export-share').hidden = true;
   setStatus($('export-status'), '');
+  // PDF のノートで、まだ対応していない書き出しは選べないようにする
+  for (const b of exportDialog.querySelectorAll('[data-export]')) {
+    b.disabled = !!pdf && !['png-page', 'json'].includes(b.dataset.export);
+  }
+  $('export-pdf-note').hidden = !pdf;
   exportDialog.showModal();
 });
 $('export-close').addEventListener('click', () => exportDialog.close());
@@ -578,7 +652,7 @@ async function runExport(kind) {
     } else if (kind === 'pdf-page') {
       files = [new File([await makePdf([page], note.title)], `${base}_p${pageIndex + 1}.pdf`, { type: 'application/pdf' })];
     } else if (kind === 'png-page') {
-      const c = renderPageCanvas(page, PNG_WIDTH);
+      const c = await renderPage(page, PNG_WIDTH, (bd) => renderPageCanvas(page, PNG_WIDTH, bd));
       files = [new File([await canvasToBlob(c)], `${base}_p${pageIndex + 1}.png`, { type: 'image/png' })];
       c.width = c.height = 0;
     } else if (kind === 'png-all') {
@@ -611,7 +685,68 @@ async function runExport(kind) {
 }
 
 function formatSize(n) {
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(1) + 'GB';
   return n < 1024 * 1024 ? Math.ceil(n / 1024) + 'KB' : (n / 1024 / 1024).toFixed(1) + 'MB';
+}
+
+// ===== PDF の取り込み(一覧画面) =====
+const pdfDialog = $('pdf-dialog');
+let pdfImport = null; // 取り込み中の { cancelled }
+
+$('btn-pdf').addEventListener('click', () => $('pdf-file').click());
+$('pdf-file').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (file) importPdf(file);
+});
+$('pdf-cancel').addEventListener('click', () => {
+  if (pdfImport) pdfImport.cancelled = true;
+  pdfDialog.close();
+});
+pdfDialog.addEventListener('cancel', () => { if (pdfImport) pdfImport.cancelled = true; });
+
+async function importPdf(file) {
+  if (file.size > PDF_WARN_BYTES
+    && !confirm(`${formatSize(file.size)}の大きいPDFです。動作が重くなったり、アプリが落ちたりすることがあります。取り込みますか?`)) return;
+  const job = pdfImport = { cancelled: false };
+  const status = $('pdf-status');
+  $('pdf-cancel').textContent = '中止';
+  setStatus(status, `「${file.name}」を調べています…`);
+  pdfDialog.showModal();
+  try {
+    // 途中で容量が足りなくならないよう、先に確かめる
+    const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
+    if (est && est.quota - est.usage < file.size * 1.1 + 5 * 1024 * 1024) {
+      throw new Error(`端末の保存領域が足りません(PDFは${formatSize(file.size)}、空きは約${formatSize(Math.max(0, est.quota - est.usage))})`);
+    }
+    const info = await inspectPdf(file, THUMB_WIDTH, {
+      onProgress: (i, n) => setStatus(status, `「${file.name}」を調べています… ${i}/${n}ページ`),
+      isCancelled: () => job.cancelled,
+    });
+    if (!info || job.cancelled) return;
+    setStatus(status, '端末に保存しています…');
+    $('pdf-cancel').disabled = true; // ここから先は途中で止められない
+    const thumb = await canvasToBlob(info.thumb);
+    const title = file.name.replace(/\.pdf$/i, '').trim() || 'PDF';
+    let n;
+    try {
+      n = await db.createPdfNote(title, file, info.pages, thumb);
+    } catch (err) {
+      throw err && err.name === 'QuotaExceededError' ? new Error('端末の保存領域が足りません') : err;
+    }
+    cacheLib().catch((err) => console.warn('PDF表示用ファイルのキャッシュに失敗', err));
+    pdfDialog.close();
+    await openNote(n.id);
+    toast('PDFを取り込みました。PDFのノートは、まだDriveには保存されません', 5000);
+  } catch (err) {
+    console.error(err);
+    if (job.cancelled) return;
+    setStatus(status, '取り込めませんでした: ' + err.message, true);
+    $('pdf-cancel').textContent = '閉じる';
+  } finally {
+    $('pdf-cancel').disabled = false;
+    if (pdfImport === job) pdfImport = null;
+  }
 }
 
 // ===== Googleドライブ(一覧画面) =====
@@ -746,9 +881,9 @@ auto.initAutoSave({
   canReplace: (id) => !note || note.id !== id,
   onState: (s) => {
     const btn = $('btn-cloud');
-    btn.hidden = s.kind === 'off';
     btn.className = 'cloud ' + s.kind;
     btn.title = s.kind === 'off' ? '' : CLOUD_TEXT[s.kind](s);
+    renderCloud();
     $('btn-drive').textContent = s.kind !== 'off' && s.unsaved ? `Googleドライブ(未保存 ${s.unsaved})` : 'Googleドライブ';
     $('btn-drive').classList.toggle('warn', s.kind === 'expired' || s.kind === 'error');
   },
@@ -760,6 +895,10 @@ auto.initAutoSave({
     if (driveDialog.open && !driveBusy) await renderDriveData();
   },
 });
+// PDF のノートはまだ Drive に保存しないので、「保存済み」と誤解させないよう雲のボタンを出さない
+function renderCloud() {
+  $('btn-cloud').hidden = auto.getAutoState().kind === 'off' || !!(note && note.type === 'pdf');
+}
 // 雲のボタン: 接続が切れている時は再接続(タップ処理の中で直接呼ぶ)、それ以外は状態を表示
 $('btn-cloud').addEventListener('click', () => {
   const s = auto.getAutoState();

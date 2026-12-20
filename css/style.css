@@ -330,3 +330,7 @@ button:disabled { opacity: .4; }
 .cloud.expired i, .cloud.conflict i { background: #ee7a10; }
 .cloud.error i { background: #d0302a; }
 .header-buttons button.warn { border-color: #ee7a10; color: #b35500; }
+
+/* display を指定しているクラスより hidden を優先する */
+.seg[hidden], .menu-label[hidden], .menu-note[hidden] { display: none; }
+#storage-info { white-space: pre-line; }

@@ -75,7 +75,7 @@ export async function countUnsaved() {
   const { account } = getAuthState();
   if (!account) return 0;
   const recs = await loadRecords(account.id);
-  return (await db.listNotes()).filter((n) => isLocalChanged(n, recs.get(n.id))).length;
+  return (await db.listNotes()).filter((n) => canSync(n) && isLocalChanged(n, recs.get(n.id))).length;
 }
 
 // この端末で削除したが、Drive には残っているノート
@@ -85,6 +85,9 @@ export async function listHidden() {
   const local = new Set((await db.listNotes()).map((n) => n.id));
   return [...(await loadRecords(account.id)).values()].filter((r) => r.hidden && r.fileId && !local.has(r.noteId));
 }
+
+// PDF のノートは、本体の送受信を作るまで同期の対象にしない
+const canSync = (note) => note.type !== 'pdf';
 
 const isLocalChanged = (note, rec) => !rec || !rec.rev || rec.localUpdated !== note.updated;
 
@@ -367,7 +370,7 @@ async function run(mode, onProgress, { onlyId = null, canReplace = () => true } 
     const done = new Set();
     // 保存では、途中でできた競合コピーも続けて送る
     for (;;) {
-      const list = await db.listNotes();
+      const list = (await db.listNotes()).filter(canSync);
       const notes = new Map(list.filter((n) => mode !== 'auto' || isLocalChanged(n, ctx.recs.get(n.id))).map((n) => [n.id, n.title]));
       if (mode === 'load') for (const [id, f] of remotes) if (!notes.has(id)) notes.set(id, f.description || '');
       const ids = (onlyId ? [onlyId] : [...notes.keys()]).filter((id) => !done.has(id));

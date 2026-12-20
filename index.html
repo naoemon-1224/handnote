@@ -22,6 +22,7 @@
       <h1>手書きノート</h1>
       <div class="header-buttons">
         <button id="btn-import" title="JSONのバックアップからノートを読み込む">読み込み</button>
+        <button id="btn-pdf">PDF取り込み</button>
         <button id="btn-drive">Googleドライブ</button>
         <button id="btn-sync">PC同期</button>
         <button id="btn-new-note" class="primary">＋ 新規ノート</button>
@@ -125,24 +126,28 @@
     <p class="menu-note">ペンのまま、消したい文字の上をジグザグにこすると、その文字とこすった線が消えます。
       こすった範囲に半分以上入っている線だけが消え、端が触れただけの線は残ります。
       消えすぎた時は「元に戻す」1回で全部戻ります。</p>
+    <div class="menu-label">端末の保存領域</div>
+    <p class="menu-note" id="storage-info"></p>
     <div class="dlg-footer"><button id="settings-close">閉じる</button></div>
   </dialog>
 
   <!-- ===== ページメニュー(ページ番号をタップ) ===== -->
   <dialog id="page-dialog" class="menu-dialog">
     <h2 id="page-dialog-title">ページ</h2>
-    <div class="menu-label">このページの向き</div>
+    <p class="menu-note" id="pdf-page-note" hidden></p>
+    <div class="menu-label" id="orient-label">このページの向き</div>
     <div class="seg wide" id="orient-group">
       <button data-orient="portrait">縦向き</button>
       <button data-orient="landscape">横向き</button>
     </div>
-    <div class="menu-label">このページの背景</div>
+    <div class="menu-label" id="bg-label">このページの背景</div>
     <div class="seg wide" id="bg-group">
       <button data-bg="blank">無地</button>
       <button data-bg="lined">横罫</button>
       <button data-bg="grid">方眼</button>
     </div>
     <div class="menu-list">
+      <button id="btn-jump">ページ番号を指定して移動</button>
       <button id="btn-add-page">＋ 後ろにページを追加</button>
       <button id="btn-add-page-before">＋ 前にページを追加</button>
       <button id="btn-del-page" class="danger">このページを削除</button>
@@ -172,11 +177,20 @@
     <div class="dlg-grid one">
       <button data-export="pc" class="primary">PCへ送信(PDF + バックアップ)</button>
     </div>
+    <p id="export-pdf-note" class="menu-note" hidden>PDFのノートは、今はこのページのPNGとJSON(書き込みだけ)を書き出せます。書き込み入りのPDFは、今後の版で対応します。</p>
     <p id="export-status" class="status"></p>
     <div class="dlg-footer">
       <button id="export-share" class="primary" hidden>共有・保存する</button>
       <button id="export-close">閉じる</button>
     </div>
+  </dialog>
+
+  <!-- ===== PDF の取り込み(一覧画面) ===== -->
+  <input id="pdf-file" type="file" accept="application/pdf,.pdf" hidden>
+  <dialog id="pdf-dialog">
+    <h2>PDF取り込み</h2>
+    <p id="pdf-status" class="status"></p>
+    <div class="dlg-footer"><button id="pdf-cancel">中止</button></div>
   </dialog>
 
   <!-- ===== Googleドライブ(一覧画面) ===== -->
