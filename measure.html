@@ -9,6 +9,7 @@
   body { font: 16px/1.6 -apple-system, "Hiragino Sans", sans-serif; max-width: 720px; margin: 0 auto; padding: 20px; color: #222; }
   h1 { font-size: 22px; }
   button, label.btn { display: inline-block; font: inherit; padding: 12px 18px; margin: 4px 4px 4px 0; border: 0; border-radius: 12px; background: #24478f; color: #fff; }
+  [hidden] { display: none !important; }
   button:disabled, .off { opacity: .4; pointer-events: none; }
   #now { min-height: 3em; font-weight: 600; }
   table { border-collapse: collapse; width: 100%; font-size: 14px; }
@@ -32,6 +33,6 @@
 <table><thead><tr><th>PDF</th><th>結果</th><th>時間</th></tr></thead><tbody id="log"></tbody></table>
 <p><button id="clear">記録を消す</button></p>
 <div id="view"></div>
-<script type="module" src="js/measure.js"></script>
+<script type="module" src="js/measure.js" onerror="document.getElementById('now').textContent = '必要なファイルが見つかりません。アップロードした場所を確認してください'"></script>
 </body>
 </html>
