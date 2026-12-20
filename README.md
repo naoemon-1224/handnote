@@ -36,6 +36,7 @@ js/app.js               画面切替・ノート一覧・ツールバー・自�
 js/editor.js            エディタ本体: Pointer Events 入力、スクロール/ズーム、消しゴム、元に戻す
 js/renderer.js          ストローク・背景の描画(サムネイル・今後のPNG/PDF書き出しでも共用)
 js/db.js                IndexedDB への保存・読込
+js/errors.js            エラーを日本語の文にする
 js/pdf.js               PDF 書き出し(ライブラリなし。線をベクターのまま PDF にする)
 js/backup.js            バックアップ(JSON)の作成・復元
 js/scribble.js          こすって消す(スクリブル消去)の判定。しきい値は先頭の SCRIBBLE にまとめてある

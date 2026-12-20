@@ -22,6 +22,7 @@
 
 import * as db from './db.js';
 import * as api from './drive-api.js';
+import { errorText } from './errors.js';
 import { getAuthState } from './google-auth.js';
 import { encodeNote, encodePage, decodeNote, decodePage, isUntouched, untouchedPage } from './note-format.js';
 import { makeThumb, THUMB_WIDTH } from './backup.js';
@@ -491,7 +492,7 @@ async function run(mode, onProgress, { onlyId = null, canReplace = () => true } 
         } catch (err) {
           if (err.fatal) { err.total = total; throw err; }
           console.error(err);
-          total.errors.push(`「${notes.get(id) || 'ノート'}」: ${err.message}`);
+          total.errors.push(`「${notes.get(id) || 'ノート'}」: ${errorText(err)}`);
         }
       }
     }

@@ -10,6 +10,7 @@ import { GOOGLE_CLIENT_ID } from './config.js';
 import * as auth from './google-auth.js';
 import * as drive from './drive-sync.js';
 import * as auto from './drive-auto.js';
+import { errorText } from './errors.js';
 import { annotatePdf, extractPdfPage } from './pdf-annotate.js';
 import { PdfSource, PdfBackdrop, inspectPdf, cacheLib } from './pdf-view.js';
 
@@ -123,7 +124,7 @@ async function flush() {
   } catch (err) {
     dirty = true;
     console.error(err);
-    alert('保存に失敗しました: ' + err.message);
+    alert('保存に失敗しました: ' + errorText(err));
   }
 }
 
@@ -302,7 +303,7 @@ async function closeNote() {
       const n = note;
       sync.uploadNote(n)
         .then(() => toast(`「${n.title}」をPCへ送信しました`))
-        .catch((err) => toast('PCへの送信に失敗: ' + err.message, 5000));
+        .catch((err) => toast('PCへの送信に失敗: ' + errorText(err), 5000));
     }
   }
   closePdf();
@@ -617,7 +618,7 @@ function prepareShare(button, statusEl, files) {
     try {
       await shareFiles(files);
     } catch (err) {
-      setStatus(statusEl, '共有できませんでした: ' + err.message, true);
+      setStatus(statusEl, '共有できませんでした: ' + errorText(err), true);
     }
   };
 }
@@ -686,7 +687,7 @@ async function runExport(kind) {
     prepareShare(shareBtn, status, files);
   } catch (err) {
     console.error(err);
-    setStatus(status, 'エラー: ' + err.message, true);
+    setStatus(status, 'エラー: ' + errorText(err), true);
   } finally {
     exporting = false;
   }
@@ -736,12 +737,7 @@ async function importPdf(file) {
     $('pdf-cancel').disabled = true; // ここから先は途中で止められない
     const thumb = await canvasToBlob(info.thumb);
     const title = file.name.replace(/\.pdf$/i, '').trim() || 'PDF';
-    let n;
-    try {
-      n = await db.createPdfNote(title, file, info.pages, thumb);
-    } catch (err) {
-      throw err && err.name === 'QuotaExceededError' ? new Error('端末の保存領域が足りません') : err;
-    }
+    const n = await db.createPdfNote(title, file, info.pages, thumb);
     cachePdfLib();
     pdfDialog.close();
     await openNote(n.id);
@@ -750,7 +746,7 @@ async function importPdf(file) {
   } catch (err) {
     console.error(err);
     if (job.cancelled) return;
-    setStatus(status, '取り込めませんでした: ' + err.message, true);
+    setStatus(status, '取り込めませんでした: ' + errorText(err), true);
     $('pdf-cancel').textContent = '閉じる';
   } finally {
     $('pdf-cancel').disabled = false;
@@ -801,7 +797,13 @@ driveDialog.addEventListener('cancel', (e) => { if (driveBusy) e.preventDefault(
 
 // 未保存の数と、この端末で削除したノートの一覧
 async function renderDriveData() {
-  const [unsaved, hidden] = await Promise.all([drive.countUnsaved(), drive.listHidden()]);
+  let unsaved, hidden;
+  try {
+    [unsaved, hidden] = await Promise.all([drive.countUnsaved(), drive.listHidden()]);
+  } catch (err) { // 数えられなくても、保存などの操作はできるようにしておく
+    console.warn(err);
+    return;
+  }
   $('drive-save').textContent = unsaved ? `Driveに保存(${unsaved}冊)` : 'Driveに保存';
   $('drive-hidden').hidden = !hidden.length;
   $('drive-hidden-list').replaceChildren(...hidden.map((r) => {
@@ -837,14 +839,22 @@ async function driveRun(job) {
   } catch (err) {
     console.error(err);
     const done = err.total && driveSummary(err.total);
-    setStatus(status, (done ? `途中まで: ${done}\n` : '') + err.message, true);
+    setStatus(status, (done ? `途中まで: ${done}\n` : '') + errorText(err), true);
   }
-  await showList();
-  await renderDriveData();
-  driveBusy = false;
-  lock(false);
-  renderDrive();
-  auto.refresh();
+  try {
+    await showList();
+    await renderDriveData();
+  } catch (err) {
+    console.error(err);
+    // 保存・読み込みと同じ理由で失敗した時は、同じ文を2回出さない
+    const msg = errorText(err);
+    if (!status.textContent.includes(msg)) setStatus(status, `${status.textContent}\n一覧を表示し直せませんでした: ${msg}`, true);
+  } finally { // 何が起きても、ボタンは必ず押せる状態に戻す
+    driveBusy = false;
+    lock(false);
+    renderDrive();
+    auto.refresh();
+  }
 }
 
 // PDF 本体の送受信の進み具合
@@ -963,7 +973,7 @@ function syncAction(id, fn) {
       await fn(status);
     } catch (err) {
       console.error(err);
-      setStatus(status, 'エラー: ' + err.message, true);
+      setStatus(status, 'エラー: ' + errorText(err), true);
     } finally {
       syncing = false;
     }
@@ -1015,7 +1025,7 @@ $('restore-file').addEventListener('change', async (e) => {
     else showList();
   } catch (err) {
     console.error(err);
-    report('読み込めませんでした: ' + err.message, true);
+    report('読み込めませんでした: ' + errorText(err), true);
   }
 });
 
