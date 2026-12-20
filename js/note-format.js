@@ -3,6 +3,10 @@
 // note.json:
 //   { format: 'handnote-drive-note', version: 1, id, type: 'blank'|'pdf', title, created, updated,
 //     pages: [ { id, updated, fileId } ] }            … ページの並び順どおり
+//   PDF のノート(version: 2)ではさらに
+//     pdf: { file, name, size, pages, fileId }         … fileId = Drive の original.pdf
+//     pages の各項目に pdf: 元PDFのページ番号, size: { w, h, pt }, orient が付く。
+//     何も書いていない PDF のページは fileId が null(ページのファイルを作らない)
 // page-<ページID>-<版>.json:
 //   { format: 'handnote-drive-page', version: 1, id, bg, orient, updated,
 //     strokes: [ { c, w, pts: [x, y, 筆圧, 時刻, ...] } ] }
@@ -15,7 +19,11 @@ import { pageSize, STRIDE } from './renderer.js';
 
 const NOTE_FORMAT = 'handnote-drive-note';
 const PAGE_FORMAT = 'handnote-drive-page';
-const VERSION = 1;
+const VERSION = 2; // 読める版の上限。2 = PDF のノート。PDF を知らない古いアプリが開いて壊さないよう、版を分ける
+const versionOf = (hasPdf) => (hasPdf ? 2 : 1);
+
+// 元PDFのページのうち、何も書いていないもの
+export const isUntouched = (page) => !!page.pdf && !page.strokes.length;
 
 const round = (v, digits) => { const k = 10 ** digits; return Math.round(v * k) / k; };
 
@@ -23,11 +31,13 @@ export function encodePage(page) {
   const { w } = pageSize(page);
   return {
     format: PAGE_FORMAT,
-    version: VERSION,
+    version: versionOf(page.size),
     id: page.id,
     bg: page.bg || 'blank',
     orient: page.orient || 'portrait',
     updated: page.updated || 0,
+    ...(page.size ? { size: page.size } : {}),
+    ...(page.pdf ? { pdf: page.pdf } : {}),
     strokes: page.strokes.map((s) => {
       const pts = new Array(s.pts.length);
       for (let i = 0; i < s.pts.length; i += STRIDE) {
@@ -50,8 +60,11 @@ export function decodePage(data, noteId) {
     bg: data.bg || 'blank',
     orient: data.orient === 'landscape' ? 'landscape' : 'portrait',
     updated: data.updated || 0,
+    ...(data.size ? { size: data.size } : {}),
+    ...(data.pdf ? { pdf: data.pdf } : {}),
     strokes: [],
   };
+  if (page.size && !isSize(page.size)) throw new Error('ページのデータが壊れています');
   const { w } = pageSize(page);
   page.strokes = data.strokes.map((s) => {
     if (!Array.isArray(s.pts) || s.pts.length % STRIDE || !s.pts.every(Number.isFinite) || !Number.isFinite(s.w)) {
@@ -67,24 +80,39 @@ export function decodePage(data, noteId) {
   return page;
 }
 
-// pages: [{ id, updated, fileId }]
-export function encodeNote(note, pages) {
+const isSize = (z) => !!z && z.w > 0 && z.h > 0 && z.pt > 0;
+
+// note.json のページの項目から、何も書いていない PDF のページを作る
+export function untouchedPage(entry, noteId) {
+  return {
+    id: entry.id, noteId, bg: 'blank', orient: entry.orient === 'landscape' ? 'landscape' : 'portrait',
+    updated: entry.updated || 0, pdf: entry.pdf, size: entry.size, strokes: [],
+  };
+}
+
+// pages: アプリ内のページ, sent: { ページID: { updated, fileId } }, pdfFileId: Drive の original.pdf
+export function encodeNote(note, pages, sent, pdfFileId) {
   return {
     format: NOTE_FORMAT,
-    version: VERSION,
+    version: versionOf(note.pdf),
     id: note.id,
     type: note.type || 'blank',
     title: note.title,
     created: note.created,
     updated: note.updated,
-    pages,
+    ...(note.pdf ? { pdf: { ...note.pdf, fileId: pdfFileId } } : {}),
+    pages: pages.map((p) => ({
+      id: p.id, ...sent[p.id],
+      ...(p.pdf ? { pdf: p.pdf, size: p.size, orient: p.orient } : {}),
+    })),
   };
 }
 
 export function decodeNote(data) {
   check(data, NOTE_FORMAT);
   const ok = data.id && Number.isFinite(data.updated) && Array.isArray(data.pages) && data.pages.length > 0
-    && data.pages.every((p) => p && p.id && p.fileId);
+    && data.pages.every((p) => p && p.id && (p.fileId || (data.pdf && p.pdf && isSize(p.size))))
+    && (data.type !== 'pdf' || (data.pdf && data.pdf.file && data.pdf.fileId && data.pdf.size > 0));
   if (!ok) throw new Error('ノートのデータが壊れています');
   return data;
 }

@@ -167,6 +167,47 @@ export async function getFileBlob(id) {
   return f ? f.blob : null;
 }
 
+export async function hasFile(id) {
+  const db = await openDB();
+  return (await done(db.transaction('files').objectStore('files').count(id))) > 0;
+}
+
+// 受信途中の PDF の一部。ID は「<PDFのID>/<開始位置>」
+const partId = (id, offset) => `${id}/${String(offset).padStart(12, '0')}`;
+const partRange = (id) => IDBKeyRange.bound(`${id}/`, `${id}/~`);
+
+export async function putFilePart(id, offset, blob) {
+  const db = await openDB();
+  const tx = db.transaction('files', 'readwrite');
+  tx.objectStore('files').put({ id: partId(id, offset), blob });
+  await complete(tx);
+}
+
+// 受信済みの部分(位置の順)
+export async function getFileParts(id) {
+  const db = await openDB();
+  return (await done(db.transaction('files').objectStore('files').getAll(partRange(id)))).map((f) => f.blob);
+}
+
+export async function clearFileParts(id) {
+  const db = await openDB();
+  const tx = db.transaction('files', 'readwrite');
+  tx.objectStore('files').delete(partRange(id));
+  await complete(tx);
+}
+
+// 完成した本体を入れて、途中のものを片付ける
+function putWhole(store, file) {
+  store.put(file);
+  store.delete(partRange(file.id));
+}
+export async function putFile(file) {
+  const db = await openDB();
+  const tx = db.transaction('files', 'readwrite');
+  putWhole(tx.objectStore('files'), file);
+  await complete(tx);
+}
+
 // ===== 同期用 =====
 
 // ノートと全ページを、同じ瞬間の内容として読む
@@ -184,11 +225,12 @@ export async function readSnapshot(id) {
  * ノートを丸ごと入れ替える・追加する(全部成功するか、何も変わらないかのどちらか)
  * @param items   [{ note, pages }]
  * @param rec     一緒に保存する同期の記録(省略可)
+ * @param file    一緒に保存する PDF 本体 { id, blob }(省略可)
  * @param expect  { id, updated } 今の更新日時がこれと違えば中止する(比較した後に編集された場合)
  */
-export async function putNotes(items, { rec = null, expect = null } = {}) {
+export async function putNotes(items, { rec = null, expect = null, file = null } = {}) {
   const db = await openDB();
-  const tx = db.transaction(['notes', 'pages', 'sync'], 'readwrite');
+  const tx = db.transaction(['notes', 'pages', 'sync', 'files'], 'readwrite');
   const notes = tx.objectStore('notes');
   const store = tx.objectStore('pages');
   const finished = complete(tx);
@@ -208,6 +250,7 @@ export async function putNotes(items, { rec = null, expect = null } = {}) {
     notes.put(note);
   }
   if (rec) tx.objectStore('sync').put(rec);
+  if (file) putWhole(tx.objectStore('files'), file);
   await finished;
 }
 

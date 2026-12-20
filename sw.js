@@ -4,7 +4,7 @@
 //   - オフライン/回線が遅い時はキャッシュから即座に表示する
 // ファイルを追加したら ASSETS にも追加し、CACHE_NAME の番号を上げること。
 
-const CACHE_NAME = 'handnote-v9';
+const CACHE_NAME = 'handnote-v11';
 const ASSETS = [
   './',
   './index.html',
@@ -24,11 +24,15 @@ const ASSETS = [
   './js/drive-sync.js',
   './js/drive-auto.js',
   './js/note-format.js',
+  './js/pdf-view.js',
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];
+// PDF.js など(lib/)。大きく、めったに変わらないので別に置き、一度取ったらキャッシュを優先する。
+// lib の中身を入れ替えた時は番号を上げる(js/pdf-view.js の LIB_CACHE も同じにする)
+const LIB_CACHE = 'handnote-lib-1';
 const NETWORK_TIMEOUT_MS = 3000;
 
 // インストール時に全ファイルをキャッシュ
@@ -44,7 +48,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME && k !== LIB_CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -52,6 +56,18 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+
+  if (new URL(req.url).pathname.startsWith(new URL('./lib/', self.location).pathname)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(LIB_CACHE);
+      const hit = await cache.match(req);
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res.status === 200) await cache.put(req, res.clone());
+      return res;
+    })());
+    return;
+  }
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);

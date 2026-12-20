@@ -35,6 +35,7 @@ export const getAutoState = () => state;
 /**
  * @param canReplace (noteId) => boolean  そのノートを入れ替えてよいか(開いていなければ true)
  * @param onState    状態が変わった時
+ * @param bytesText  ({ n, size }) => 進み具合の文字
  * @param onDone     保存が終わった時(total を渡す)
  */
 export function initAutoSave(options) {
@@ -102,7 +103,9 @@ async function work() {
   setState('saving', state.unsaved);
   try {
     await drive.whenIdle(); // 手動の保存・読み込みが終わるのを待つ
-    const total = await drive.autoSave(cb.canReplace);
+    const total = await drive.autoSave(cb.canReplace, (i, n, title, bytes) => {
+      if (bytes) setState('saving', state.unsaved, cb.bytesText(bytes)); // PDF 本体を送っている時は進み具合も出す
+    });
     if (total.errors.length) problem = { kind: 'error', message: total.errors[0] };
     else if (total.blocked) problem = { kind: 'conflict', message: '' };
     await cb.onDone(total);

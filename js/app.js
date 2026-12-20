@@ -178,10 +178,8 @@ async function showList() {
     const del = document.createElement('button');
     del.textContent = '削除';
     del.addEventListener('click', async () => {
-      const warn = n.type === 'pdf'
-        ? '取り込んだPDFも端末から消えます。PDFのノートはまだDriveに保存されないため、元に戻せません。'
-        : 'Driveに保存していない内容は元に戻せません。';
-      if (!confirm(`「${n.title}」をこの端末から削除しますか?\n${warn}`)) return;
+      const warn = n.type === 'pdf' ? '取り込んだPDFも端末から消えます。' : '';
+      if (!confirm(`「${n.title}」をこの端末から削除しますか?\n${warn}Driveに保存していない内容は元に戻せません。`)) return;
       await db.deleteNote(n);
       auto.refresh();
       showList();
@@ -737,7 +735,8 @@ async function importPdf(file) {
     cacheLib().catch((err) => console.warn('PDF表示用ファイルのキャッシュに失敗', err));
     pdfDialog.close();
     await openNote(n.id);
-    toast('PDFを取り込みました。PDFのノートは、まだDriveには保存されません', 5000);
+    auto.noteChanged();
+    toast('PDFを取り込みました');
   } catch (err) {
     console.error(err);
     if (job.cancelled) return;
@@ -804,7 +803,7 @@ async function renderDriveData() {
     btn.textContent = '戻す';
     btn.addEventListener('click', () => driveRun(async (status) => {
       setStatus(status, `「${r.title}」を戻しています…`);
-      await drive.restore(r.noteId);
+      await drive.restore(r.noteId, (i, n, t, bytes) => { if (bytes) setStatus(status, `「${r.title}」を戻しています…${bytesText(bytes)}`); });
       setStatus(status, `「${r.title}」を戻しました。`);
     }));
     row.append(name, btn);
@@ -838,6 +837,11 @@ async function driveRun(job) {
   auto.refresh();
 }
 
+// PDF 本体の送受信の進み具合
+function bytesText(b) {
+  return b ? `\nPDF ${formatSize(b.n)} / ${formatSize(b.size)}` : '';
+}
+
 function driveSummary(t) {
   return [
     t.saved && `保存 ${t.saved}冊`,
@@ -857,11 +861,11 @@ function driveResult(status, t) {
 
 $('drive-save').addEventListener('click', () => driveRun(async (status) => {
   setStatus(status, '確認中…');
-  driveResult(status, await drive.saveAll((i, n, title) => setStatus(status, `保存中… ${i}/${n}「${title}」`)));
+  driveResult(status, await drive.saveAll((i, n, title, bytes) => setStatus(status, `保存中… ${i}/${n}「${title}」${bytesText(bytes)}`)));
 }));
 $('drive-load').addEventListener('click', () => driveRun(async (status) => {
   setStatus(status, '確認中…');
-  driveResult(status, await drive.loadAll((i, n, title) => setStatus(status, `読み込み中… ${i}/${n}「${title}」`)));
+  driveResult(status, await drive.loadAll((i, n, title, bytes) => setStatus(status, `読み込み中… ${i}/${n}「${title}」${bytesText(bytes)}`)));
 }));
 // ポップアップを止められないよう、タップ処理の中で直接呼ぶ(前に await を入れない)
 $('drive-login').addEventListener('click', () => auth.requestLogin());
@@ -871,12 +875,13 @@ $('drive-logout').addEventListener('click', () => auth.logout());
 const CLOUD_TEXT = {
   saved: () => 'Driveに保存済みです',
   pending: (s) => `Driveに未保存 ${s.unsaved}冊(まもなく自動で保存します)`,
-  saving: () => 'Driveに保存しています…',
+  saving: (s) => 'Driveに保存しています…' + s.message,
   expired: (s) => `Driveに未保存 ${s.unsaved}冊。タップすると再接続して保存します`,
   conflict: () => 'このノートはDrive側でも変更されています。一覧に戻ると、新しい方を残して、古い方を競合コピーにします',
   error: (s) => `Driveに保存できませんでした(自動でやり直します)\n${s.message}`,
 };
 auto.initAutoSave({
+  bytesText,
   // 開いているノートは、裏で中身を入れ替えない
   canReplace: (id) => !note || note.id !== id,
   onState: (s) => {
@@ -895,9 +900,8 @@ auto.initAutoSave({
     if (driveDialog.open && !driveBusy) await renderDriveData();
   },
 });
-// PDF のノートはまだ Drive に保存しないので、「保存済み」と誤解させないよう雲のボタンを出さない
 function renderCloud() {
-  $('btn-cloud').hidden = auto.getAutoState().kind === 'off' || !!(note && note.type === 'pdf');
+  $('btn-cloud').hidden = auto.getAutoState().kind === 'off';
 }
 // 雲のボタン: 接続が切れている時は再接続(タップ処理の中で直接呼ぶ)、それ以外は状態を表示
 $('btn-cloud').addEventListener('click', () => {

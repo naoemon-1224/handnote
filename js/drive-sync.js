@@ -3,6 +3,8 @@
 // Drive の中:  handnote/<ノート名>/note.json, page-<ページID>-<版>.json
 //   - ページは上書きせず新しいファイルとして送り、最後に note.json を更新する。
 //     途中で切れても、Drive には前回の完全な状態が残る。使わなくなった古いページはその後ゴミ箱へ。
+//   - PDF のノートには original.pdf(元の PDF)も置く。送るのは最初の1回だけ。
+//     何も書いていない PDF のページは、ファイルを作らず note.json にだけ載せる。
 //   - note.json の appProperties.rev は保存のたびに変わる合い札。
 //     前回の同期で見た rev と違えば「他の端末が変更した」と分かる。
 //
@@ -12,15 +14,18 @@
 //     rev,                         … 最後に同期した時の合い札(null = 未同期)
 //     pendingRev, pendingUpdated,  … note.json を送る直前に書く。応答を受け取れなかった時の確認用
 //     localUpdated,                … その時のこの端末のノートの更新日時(null = 送る変更あり)
-//     pages: { ページID: { updated, fileId } } }
+//     pdfKey, pdfFileId,           … 端末の PDF 本体の ID と、Drive の original.pdf
+//     pdfSession,                  … original.pdf を送っている途中の送り先URL(続きから送るため)
+//     pages: { ページID: { updated, fileId } } }  … fileId が null = 何も書いていない PDF のページ
 //
 // 競合: 更新日時が新しい方を採用し、古い方は「競合コピー」という別ノートで残す。
 
 import * as db from './db.js';
 import * as api from './drive-api.js';
 import { getAuthState } from './google-auth.js';
-import { encodeNote, encodePage, decodeNote, decodePage } from './note-format.js';
-import { makeThumb } from './backup.js';
+import { encodeNote, encodePage, decodeNote, decodePage, isUntouched, untouchedPage } from './note-format.js';
+import { makeThumb, THUMB_WIDTH } from './backup.js';
+import { PdfSource, cacheLib } from './pdf-view.js';
 
 const ROOT_NAME = 'handnote';
 const PARALLEL = 4; // ページの送受信を同時に行う数
@@ -67,15 +72,20 @@ function newRecord(account, noteId) {
   return {
     key: `${account}:${noteId}`, account, noteId, hidden: false, title: '',
     folderId: null, fileId: null, rev: null, pendingRev: null, pendingUpdated: null, localUpdated: null, pages: {},
+    pdfKey: null, pdfFileId: null, pdfSession: null,
   };
 }
+
+// PDF についての記録だけを取り出す(記録を作り直す時に引き継ぐ)
+const pdfOf = (rec) => ({ pdfKey: rec.pdfKey || null, pdfFileId: rec.pdfFileId || null });
+const pdfFromRemote = (remoteNote) => (remoteNote.pdf ? { pdfKey: remoteNote.pdf.file, pdfFileId: remoteNote.pdf.fileId } : {});
 
 // まだ Drive に保存していないノートの数
 export async function countUnsaved() {
   const { account } = getAuthState();
   if (!account) return 0;
   const recs = await loadRecords(account.id);
-  return (await db.listNotes()).filter((n) => canSync(n) && isLocalChanged(n, recs.get(n.id))).length;
+  return (await db.listNotes()).filter((n) => isLocalChanged(n, recs.get(n.id))).length;
 }
 
 // この端末で削除したが、Drive には残っているノート
@@ -86,14 +96,11 @@ export async function listHidden() {
   return [...(await loadRecords(account.id)).values()].filter((r) => r.hidden && r.fileId && !local.has(r.noteId));
 }
 
-// PDF のノートは、本体の送受信を作るまで同期の対象にしない
-const canSync = (note) => note.type !== 'pdf';
-
 const isLocalChanged = (note, rec) => !rec || !rec.rev || rec.localUpdated !== note.updated;
 
 // Drive のページ一覧を記録用の形にする。更新日時が不明なページは、内容が同じと言い切れないので -1 にする
 function pagesFromRemote(remoteNote) {
-  return Object.fromEntries(remoteNote.pages.map((p) => [p.id, { updated: p.updated || -1, fileId: p.fileId }]));
+  return Object.fromEntries(remoteNote.pages.map((p) => [p.id, { updated: p.updated || -1, fileId: p.fileId || null }]));
 }
 
 // ===== Drive のノート一覧 =====
@@ -130,24 +137,57 @@ async function rootFolder(account) {
   return found.id;
 }
 
+// Drive に original.pdf がある状態にして、その ID を記録した rec を返す
+async function ensureOriginal(note, rec, ctx) {
+  const key = note.pdf.file;
+  if (rec.pdfFileId && rec.pdfKey === key) return rec;
+  const meta = { name: 'original.pdf', parents: [rec.folderId], appProperties: { handnote: 'pdf', noteId: note.id } };
+  const save = async (change) => { rec = { ...rec, ...change }; await db.putSyncRecord(rec); };
+
+  // 競合コピーなど、同じ PDF を既に送ったノートがあれば、Drive の中でコピーする
+  for (const r of (await loadRecords(rec.account)).values()) {
+    if (r.noteId === note.id || r.pdfKey !== key || !r.pdfFileId || !(await api.getFile(r.pdfFileId))) continue;
+    const f = await api.copyFile(r.pdfFileId, meta);
+    await save({ pdfKey: key, pdfFileId: f.id, pdfSession: null });
+    return rec;
+  }
+
+  const blob = await db.getFileBlob(key);
+  if (!blob) throw new Error('PDF本体がこの端末にないため、保存できません');
+  const f = await api.uploadLarge(meta, blob, {
+    session: rec.pdfKey === key ? rec.pdfSession : null,
+    onSession: (url) => save({ pdfKey: key, pdfFileId: null, pdfSession: url }),
+    onProgress: (n) => ctx.onBytes(n, blob.size),
+  });
+  await save({ pdfKey: key, pdfFileId: f.id, pdfSession: null });
+  return rec;
+}
+
 // remote は、直前に比較した note.json の情報(無ければ null)
-async function upload(noteId, rec, remote, getRoot, discard) {
-  const snap = await db.readSnapshot(noteId);
-  if (!snap) return;
-  const { note, pages } = snap;
-  if (pages.some((p) => !p)) throw new Error('読み込めないページがあります。ノートを開いて確認してください');
+async function upload(noteId, rec, remote, ctx, discard) {
+  const head = await db.getNote(noteId);
+  if (!head) return;
 
   if (!remote) { // Drive に無い(初回、または Drive 側で消された)→ すべて送り直す
     rec = { ...rec, rev: null, fileId: null, pages: {} };
-    if (rec.folderId && !(await api.getFile(rec.folderId))) rec.folderId = null;
+    if (rec.folderId && !(await api.getFile(rec.folderId))) Object.assign(rec, { folderId: null, pdfSession: null });
+    if (rec.pdfFileId && !(await api.getFile(rec.pdfFileId))) rec.pdfFileId = null;
   } else {
     rec = { ...rec, fileId: remote.id, folderId: (remote.parents && remote.parents[0]) || rec.folderId };
   }
   if (!rec.folderId) {
-    rec.title = note.title;
-    rec.folderId = (await api.createFolder(note.title, await getRoot(), { handnote: 'folder', noteId })).id;
+    rec.title = head.title;
+    rec.folderId = (await api.createFolder(head.title, await ctx.getRoot(), { handnote: 'folder', noteId })).id;
     await db.putSyncRecord(rec); // 途中で失敗しても、次回同じフォルダを使う
   }
+
+  // 0. PDF 本体(最初の1回だけ)。時間がかかるので、ノートの内容を読むのはこの後にする
+  if (head.pdf) rec = await ensureOriginal(head, rec, ctx);
+
+  const snap = await db.readSnapshot(noteId);
+  if (!snap) return; // 送っている間に削除された
+  const { note, pages } = snap;
+  if (pages.some((p) => !p)) throw new Error('読み込めないページがあります。ノートを開いて確認してください');
 
   // 1. 変わったページを新しいファイルとして送る
   const sent = {};
@@ -155,6 +195,7 @@ async function upload(noteId, rec, remote, getRoot, discard) {
     const old = rec.pages[p.id];
     const updated = p.updated || 0;
     if (old && old.updated === updated) { sent[p.id] = old; return; }
+    if (isUntouched(p)) { sent[p.id] = { updated, fileId: null }; return; }
     const f = await api.uploadFile(null, {
       name: `page-${p.id}-${db.uid()}.json`,
       parents: [rec.folderId],
@@ -180,43 +221,93 @@ async function upload(noteId, rec, remote, getRoot, discard) {
     appProperties: { handnote: 'note', noteId, rev, updated: String(note.updated) },
     ...(remote ? {} : { parents: [rec.folderId] }),
   };
-  const data = encodeNote(note, pages.map((p) => ({ id: p.id, ...sent[p.id] })));
+  const data = encodeNote(note, pages, sent, rec.pdfFileId);
   const file = await api.uploadFile(remote ? remote.id : null, meta, json(data));
   const before = rec.pages;
   await db.putSyncRecord({
     ...newRecord(rec.account, noteId), title: note.title,
-    folderId: rec.folderId, fileId: file.id, rev, localUpdated: note.updated, pages: sent,
+    folderId: rec.folderId, fileId: file.id, rev, localUpdated: note.updated, pages: sent, ...pdfOf(rec),
     hidden: !(await db.getNote(noteId)), // 送っている間に端末で削除された場合
   });
 
   // 4. 後片付け。失敗しても保存自体は済んでいるので無視する
   const used = new Set(Object.values(sent).map((p) => p.fileId));
-  const unused = Object.values(before).map((p) => p.fileId).filter((id) => !used.has(id));
+  const unused = Object.values(before).map((p) => p.fileId).filter((id) => id && !used.has(id));
   await parallel(unused, (id) => discard(id).catch(() => {}));
   if (rec.title !== note.title) await api.updateMeta(rec.folderId, { name: note.title }).catch(() => {});
 }
 
 // ===== 読み込み(受信) =====
 
-// Drive のノートを組み立てる(まだ端末には書かない)
-async function fetchNote(data, rec) {
+// Drive の original.pdf を受信する。少しずつ端末に置いていくので、途中で切れても続きから受け取れる
+async function fetchOriginal(pdf, onBytes) {
+  let parts = await db.getFileParts(pdf.file);
+  let got = parts.reduce((n, b) => n + b.size, 0);
+  if (got > pdf.size) { await db.clearFileParts(pdf.file); got = 0; }
+  while (got < pdf.size) {
+    onBytes(got, pdf.size);
+    const [blob, whole] = await api.readPart(pdf.fileId, got, pdf.size);
+    if (!blob.size) throw new Error('PDF本体を受信できませんでした');
+    if (whole && got > 0) { await db.clearFileParts(pdf.file); got = 0; }
+    await db.putFilePart(pdf.file, got, blob);
+    got += blob.size;
+  }
+  onBytes(got, pdf.size);
+  parts = await db.getFileParts(pdf.file);
+  const blob = new Blob(parts, { type: 'application/pdf' });
+  if (blob.size !== pdf.size) {
+    await db.clearFileParts(pdf.file);
+    throw new Error('PDF本体の大きさが合いません。もう一度お試しください');
+  }
+  cacheLib().catch(() => {}); // オフラインでも開けるように
+  return { id: pdf.file, blob };
+}
+
+// 1ページ目のサムネイル。PDF を描けない時は、書き込みだけで作る
+async function noteThumb(page, pdfBlob) {
+  if (!page.pdf || !pdfBlob) return makeThumb(page);
+  const source = new PdfSource(async () => pdfBlob);
+  try {
+    // アプリが裏にある間は PDF の描画が進まないので、待ちすぎない
+    const c = await Promise.race([source.renderWidth(page.pdf, THUMB_WIDTH), new Promise((r) => setTimeout(r, 10000, null))]);
+    return await makeThumb(page, c && { draw: (ctx, size) => ctx.drawImage(c, 0, 0, size.w, size.h) });
+  } catch (err) {
+    console.warn(err);
+    return makeThumb(page);
+  } finally {
+    source.close();
+  }
+}
+
+// Drive のノートを組み立てる(まだ端末には書かない)。file は、端末に無かった PDF 本体
+async function fetchNote(data, rec, ctx) {
   const local = rec ? await db.readSnapshot(data.id) : null;
   const localPages = new Map(((local && local.pages) || []).filter(Boolean).map((p) => [p.id, p]));
   const pages = await parallel(data.pages, async (entry) => {
     // 前回の同期から変わっていないページは、端末にあるものをそのまま使う
     const r = rec && rec.pages[entry.id];
     const mine = localPages.get(entry.id);
-    if (r && mine && r.fileId === entry.fileId && r.updated === (mine.updated || 0)) return mine;
+    if (r && mine && r.fileId === (entry.fileId || null) && r.updated === (mine.updated || 0)) return mine;
+    if (!entry.fileId) return untouchedPage(entry, data.id);
     const p = decodePage(await api.readJson(entry.fileId), data.id);
     if (p.id !== entry.id) throw new Error('ページのデータが壊れています');
     p.updated = entry.updated || 0;
     return p;
   });
+  let file = null;
+  let pdf = null;
+  if (data.pdf) {
+    const { fileId, ...rest } = data.pdf;
+    pdf = rest;
+    if (!(await db.hasFile(pdf.file))) file = await fetchOriginal(data.pdf, ctx.onBytes);
+  }
+  const body = file ? file.blob : pdf && await db.getFileBlob(pdf.file);
   const note = {
     id: data.id, type: data.type || 'blank', title: data.title, created: data.created, updated: data.updated,
-    pages: pages.map((p) => p.id), thumb: await makeThumb(pages[0]),
+    pages: pages.map((p) => p.id), thumb: await noteThumb(pages[0], body),
+    ...(pdf ? { pdf } : {}),
   };
-  return { note, pages };
+  return { note, pages, file };
 }
 
 function syncedRecord(account, note, pages, remote, remoteNote) {
@@ -225,7 +316,8 @@ function syncedRecord(account, note, pages, remote, remoteNote) {
     ...newRecord(account, note.id), title: note.title,
     folderId: (remote.parents && remote.parents[0]) || null, fileId: remote.id,
     rev: remote.appProperties.rev, localUpdated: note.updated,
-    pages: Object.fromEntries(pages.map((p) => [p.id, { updated: p.updated || 0, fileId: files.get(p.id) }])),
+    pages: Object.fromEntries(pages.map((p) => [p.id, { updated: p.updated || 0, fileId: files.get(p.id) || null }])),
+    ...pdfFromRemote(remoteNote),
   };
 }
 
@@ -246,12 +338,14 @@ function conflictCopy({ note, pages }) {
 }
 
 // 両方で変更されたノートを解決する。戻り値は { rec, localWins }(今は入れ替えられない場合は null)
-async function resolveConflict(local, rec, remote, canReplace) {
+async function resolveConflict(local, rec, remote, ctx) {
+  const { canReplace } = ctx;
   if (!canReplace(local.id)) return null;
   const remoteNote = await readRemoteNote(remote);
   const mine = await db.readSnapshot(local.id);
   if (!mine || mine.pages.some((p) => !p)) throw new Error('読み込めないページがあります。ノートを開いて確認してください');
-  const theirs = await fetchNote(remoteNote, rec);
+  const theirs = await fetchNote(remoteNote, rec, ctx);
+  const { file } = theirs;
   const expect = { id: local.id, updated: local.updated };
   if (!canReplace(local.id)) return null; // 受信している間に開かれた
 
@@ -261,16 +355,17 @@ async function resolveConflict(local, rec, remote, canReplace) {
       ...newRecord(rec.account, local.id), title: remoteNote.title,
       folderId: (remote.parents && remote.parents[0]) || rec.folderId, fileId: remote.id,
       rev: remote.appProperties.rev, localUpdated: null, pages: pagesFromRemote(remoteNote),
+      ...pdfFromRemote(remoteNote),
     };
-    await db.putNotes([conflictCopy(theirs)], { rec: next, expect });
+    await db.putNotes([conflictCopy(theirs)], { rec: next, expect, file });
     return { rec: next, localWins: true };
   }
   // Drive の方が新しい: この端末の内容をコピーとして残し、Drive の内容に入れ替える
   const copy = conflictCopy(mine);
-  copy.note.thumb = await makeThumb(copy.pages[0]);
+  copy.note.thumb = await noteThumb(copy.pages[0], copy.note.pdf && await db.getFileBlob(copy.note.pdf.file));
   const next = syncedRecord(rec.account, theirs.note, theirs.pages, remote, remoteNote);
   if (!canReplace(local.id)) return null;
-  await db.putNotes([copy, theirs], { rec: next, expect });
+  await db.putNotes([copy, theirs], { rec: next, expect, file });
   return { rec: next, localWins: false };
 }
 
@@ -281,7 +376,7 @@ async function resolveConflict(local, rec, remote, canReplace) {
  * 結果は total に足す
  */
 async function syncNote(mode, noteId, ctx) {
-  const { account, recs, remotes, getRoot, total, canReplace } = ctx;
+  const { account, recs, remotes, total } = ctx;
   const saving = mode !== 'load';
   // 置き換わった古いページ: 手動保存ではゴミ箱へ。自動保存は回数が多く、ゴミ箱が容量を使い続けるので完全に消す
   const discard = mode === 'auto' ? api.remove : api.trash;
@@ -297,20 +392,20 @@ async function syncNote(mode, noteId, ctx) {
     rec = {
       ...newRecord(account, noteId), hidden: rec.hidden, title: rec.title,
       folderId: rec.folderId, fileId: remote.id,
-      rev: rec.pendingRev, localUpdated: rec.pendingUpdated, pages: rec.pendingPages,
+      rev: rec.pendingRev, localUpdated: rec.pendingUpdated, pages: rec.pendingPages, ...pdfOf(rec),
     };
     await db.putSyncRecord(rec);
   }
 
   if (!local) { // Drive にだけある
     if (!remote) return;
-    await download(null, rec, remote, account);
+    await download(null, rec, remote, ctx);
     total.loaded++;
     return;
   }
 
   if (!remote) { // この端末にだけある
-    if (saving) { await upload(noteId, rec, null, getRoot, discard); total.saved++; }
+    if (saving) { await upload(noteId, rec, null, ctx, discard); total.saved++; }
     return;
   }
 
@@ -320,36 +415,43 @@ async function syncNote(mode, noteId, ctx) {
     rec = {
       ...newRecord(account, noteId), title: rn.title, folderId: (remote.parents && remote.parents[0]) || null,
       fileId: remote.id, rev: remote.appProperties.rev, localUpdated: local.updated, pages: pagesFromRemote(rn),
+      ...pdfFromRemote(rn),
     };
     await db.putSyncRecord(rec);
   }
 
   const localChanged = isLocalChanged(local, rec);
   const remoteChanged = rec.rev !== remote.appProperties.rev;
+  // 書き込みだけのバックアップから戻したノートなど、PDF 本体が端末に無ければ受け取る
+  if (mode === 'load' && local.pdf && !(await db.hasFile(local.pdf.file)) && rec.pdfFileId && rec.pdfKey === local.pdf.file) {
+    await db.putFile(await fetchOriginal({ ...local.pdf, fileId: rec.pdfFileId }, ctx.onBytes));
+    if (!remoteChanged) { total.loaded++; return; }
+  }
   if (!localChanged && !remoteChanged) { total.same++; return; }
 
   if (localChanged && remoteChanged) {
-    const r = await resolveConflict(local, rec, remote, canReplace);
+    const r = await resolveConflict(local, rec, remote, ctx);
     if (!r) { total.blocked++; return; }
     total.conflicts++;
     if (r.localWins) {
-      if (saving) { await upload(noteId, r.rec, remote, getRoot, api.trash); total.saved++; } else total.waiting++;
+      if (saving) { await upload(noteId, r.rec, remote, ctx, api.trash); total.saved++; } else total.waiting++;
     } else { total.loaded++; total.replaced.push(noteId); }
     return;
   }
   if (localChanged) {
-    if (saving) { await upload(noteId, rec, remote, getRoot, discard); total.saved++; } else total.waiting++;
+    if (saving) { await upload(noteId, rec, remote, ctx, discard); total.saved++; } else total.waiting++;
     return;
   }
   // Drive だけが新しい
-  if (mode === 'load') { await download(local, rec, remote, account); total.loaded++; } else total.newer++;
+  if (mode === 'load') { await download(local, rec, remote, ctx); total.loaded++; } else total.newer++;
 }
 
-async function download(local, rec, remote, account) {
+async function download(local, rec, remote, ctx) {
   const remoteNote = await readRemoteNote(remote);
-  const got = await fetchNote(remoteNote, rec);
+  const got = await fetchNote(remoteNote, rec, ctx);
   await db.putNotes([got], {
-    rec: syncedRecord(account, got.note, got.pages, remote, remoteNote),
+    file: got.file,
+    rec: syncedRecord(ctx.account, got.note, got.pages, remote, remoteNote),
     expect: { id: got.note.id, updated: local ? local.updated : null },
   });
 }
@@ -366,19 +468,24 @@ async function run(mode, onProgress, { onlyId = null, canReplace = () => true } 
     const account = accountId();
     const remotes = await listRemote();
     let root = null;
-    const ctx = { account, remotes, total, canReplace, recs: await loadRecords(account), getRoot: () => (root = root || rootFolder(account)) };
+    const ctx = { account, remotes, total, canReplace, onBytes: () => {}, recs: await loadRecords(account), getRoot: () => (root = root || rootFolder(account)) };
     const done = new Set();
     // 保存では、途中でできた競合コピーも続けて送る
     for (;;) {
-      const list = (await db.listNotes()).filter(canSync);
+      const list = await db.listNotes();
       const notes = new Map(list.filter((n) => mode !== 'auto' || isLocalChanged(n, ctx.recs.get(n.id))).map((n) => [n.id, n.title]));
       if (mode === 'load') for (const [id, f] of remotes) if (!notes.has(id)) notes.set(id, f.description || '');
       const ids = (onlyId ? [onlyId] : [...notes.keys()]).filter((id) => !done.has(id));
+      // PDF 本体をまだ送っていないノートは時間がかかるので、最後に回す
+      const heavy = new Set(list.filter((n) => n.pdf && !(ctx.recs.get(n.id) || {}).pdfFileId).map((n) => n.id));
+      if (mode !== 'load') ids.sort((a, b) => heavy.has(a) - heavy.has(b));
       if (!ids.length || (mode === 'load' && done.size)) break;
       for (let i = 0; i < ids.length; i++) {
         const id = ids[i];
         done.add(id);
-        onProgress(i + 1, ids.length, notes.get(id) || '');
+        const title = notes.get(id) || '';
+        onProgress(i + 1, ids.length, title);
+        ctx.onBytes = (n, size) => onProgress(i + 1, ids.length, title, { n, size });
         try {
           await syncNote(mode, id, ctx);
         } catch (err) {
@@ -399,16 +506,16 @@ async function run(mode, onProgress, { onlyId = null, canReplace = () => true } 
 
 export const saveAll = (onProgress = () => {}) => run('save', onProgress);
 // 未保存のノートだけを送る。canReplace(ノートID) が false のノートは、競合していても触らない
-export const autoSave = (canReplace) => run('auto', () => {}, { canReplace });
+export const autoSave = (canReplace, onProgress = () => {}) => run('auto', onProgress, { canReplace });
 export const loadAll = (onProgress = () => {}) => run('load', onProgress);
 
 // この端末で削除したノートを Drive から戻す
-export async function restore(noteId) {
+export async function restore(noteId, onProgress = () => {}) {
   const rec = (await loadRecords(accountId())).get(noteId);
   if (!rec) throw new Error('記録が見つかりません');
   await db.putSyncRecord({ ...rec, hidden: false });
   try {
-    const total = await run('load', () => {}, { onlyId: noteId });
+    const total = await run('load', onProgress, { onlyId: noteId });
     if (total.errors.length) throw new Error(total.errors[0]);
     if (!total.loaded) throw new Error('Driveに見つかりませんでした');
   } catch (err) {
