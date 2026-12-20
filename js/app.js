@@ -929,9 +929,28 @@ $('btn-cloud').addEventListener('click', () => {
   if (s.kind === 'expired') auth.requestLogin();
   if (s.kind !== 'off') toast(s.kind === 'expired' ? '再接続しています…' : CLOUD_TEXT[s.kind](s), 3500);
 });
+// 接続が切れていたら、次に画面を移る・開け閉めするタップで自動的に再接続する。
+// ログイン画面はタップの瞬間にしか開けない(Safari が止める)ので、そのタップに相乗りする。
+//   - 書いている途中に割り込まないよう、キャンバス・道具パレット・元に戻す では行わない。
+//   - 確認画面・ファイル選択・共有を開くボタンも除く(同時に開くと、元の操作の方が止められることがある)。
+const RECONNECT_TAPS = [
+  '#btn-new-note', '#btn-drive', '#btn-sync', '.note-card .thumb', '.note-card .meta',
+  '#btn-back', '#btn-prev', '#btn-next', '#page-label', '#btn-export', '#btn-settings',
+  '#btn-add-page', '#btn-add-page-before', '#settings-close', '#page-close', '#export-close', '#sync-close',
+].join(',');
+const RECONNECT_PAUSE_MS = 10 * 60 * 1000; // 失敗したり閉じられたりした時、次に自動で試すまでの時間
+let nextReconnect = 0;
+window.addEventListener('click', (e) => {
+  if (!e.isTrusted || !settings.driveAuto || !navigator.onLine || Date.now() < nextReconnect) return;
+  if (auth.getAuthState().status !== 'expired' || !e.target.closest(RECONNECT_TAPS)) return;
+  nextReconnect = Date.now() + RECONNECT_PAUSE_MS;
+  auth.requestLogin(); // 前に await を入れない
+  toast('Googleドライブに再接続しています…', 2000);
+}, true);
 // ダイアログの外で再接続に失敗した時は、理由を知らせる
 let lastAuthMessage = '';
 auth.onAuthChange((s) => {
+  if (s.status === 'signedIn') nextReconnect = 0; // つながったので、次に切れた時はまたすぐ試す
   if (s.message && s.message !== lastAuthMessage && !driveDialog.open) toast(s.message, 5000);
   lastAuthMessage = s.message;
 });
