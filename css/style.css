@@ -50,7 +50,53 @@ button.primary { background: #26468c; color: #fff; border-color: #26468c; }
   background: #fff;
   border-bottom: 1px solid #d8d8de;
 }
-.list-header h1 { font-size: 20px; margin: 0; }
+.list-header h1 { font-size: 20px; margin: 0; white-space: nowrap; }
+.header-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+
+/* ヘッダーのボタンの小さな印: 虫めがね(条件が効いている)・同期(未保存の数) */
+#btn-search .mark {
+  position: absolute; right: 5px; top: 5px;
+  width: 10px; height: 10px; border-radius: 50%;
+  background: #1e56c8; border: 2px solid #fff;
+}
+#btn-search .mark[hidden], .badge[hidden] { display: none; }
+#btn-search.active, #btn-folders.active { background: #e3e9f7; color: #26468c; border-color: #9fb0d8; }
+.menu-btn { display: inline-flex; align-items: center; gap: 6px; }
+.menu-btn.open, .primary.open { filter: brightness(.94); }
+.badge {
+  min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
+  background: #26468c; color: #fff; font-size: 12px; line-height: 20px; text-align: center;
+}
+.menu-btn.warn { border-color: #ee7a10; color: #b35500; }
+.menu-btn.warn .badge { background: #ee7a10; }
+
+/* 小さなメニュー(ボタンの下に出す) */
+.pop-backdrop { position: fixed; inset: 0; z-index: 29; }
+.pop-menu {
+  position: fixed;
+  z-index: 30;
+  min-width: 200px;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 6px;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 8px 30px rgba(0,0,0,.22), 0 0 0 1px rgba(0,0,0,.05);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: pop-in .14s ease-out;
+  transform-origin: top right;
+}
+.pop-backdrop[hidden], .pop-menu[hidden] { display: none; }
+@keyframes pop-in { from { opacity: 0; transform: scale(.96); } }
+.pop-menu button {
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
+  height: auto; min-height: 44px; padding: 6px 12px;
+  border: none; border-radius: 8px; background: transparent; text-align: left;
+}
+.pop-menu button:not(:disabled):active { transform: none; background: #e4e8f2; }
+.pop-menu small { font-size: 12px; color: #777; margin-top: 1px; }
+.pop-menu .warn small { color: #b35500; }
 
 .note-grid {
   flex: 1;
@@ -72,31 +118,32 @@ button.primary { background: #26468c; color: #fff; border-color: #26468c; }
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  container-type: inline-size;   /* 幅が狭い時に、下のボタンを折り返すため */
+  position: relative;            /* 右上の「…」の基準 */
+  container-type: inline-size;   /* 幅が狭い時に、文字を小さくするため */
 }
 .note-card .thumb {
   aspect-ratio: 1000 / 1414;      /* A4縦 */
   background: #fafafa center / contain no-repeat;
   border-bottom: 1px solid #eee;
 }
-.note-card .meta { padding: 8px 10px 4px; }
+.note-card .meta { padding: 8px 10px 10px; }
 .note-card .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-card .info { font-size: 12px; color: #777; margin-top: 2px; }
-.note-card .actions { display: flex; gap: 6px; padding: 6px 10px 10px; }
-.note-card .actions button { flex: 1; height: 32px; font-size: 13px; padding: 0 4px; }
-.note-card .actions button { min-width: 0; white-space: nowrap; }
-.note-card .short { display: none; }
-/* 幅が狭い時は「名前変更」を「名前」に縮め、さらに狭ければ2段にする */
-@container (max-width: 239px) {
-  .note-card .long { display: none; }
-  .note-card .short { display: inline; }
+/* 右上の「…」(名前変更・移動・削除のメニュー)。サムネイルの上に重ねる */
+.note-card .card-more {
+  position: absolute; top: 6px; right: 6px;
+  min-width: 34px; width: 34px; height: 34px; padding: 0;
+  border-radius: 50%; border: 1px solid rgba(0,0,0,.08);
+  background: rgba(255,255,255,.92); color: #444;
+  font-size: 18px; line-height: 1; font-weight: 700;
+  box-shadow: 0 1px 3px rgba(0,0,0,.15);
 }
+.note-card .card-more.open { background: #e3e9f7; color: #26468c; }
+.drag-ghost .card-more { display: none; }
 @container (max-width: 149px) {
-  .note-card .meta { padding: 6px 7px 2px; }
+  .note-card .meta { padding: 6px 7px 8px; }
   .note-card .info { font-size: 11px; }
-  .note-card .actions { flex-wrap: wrap; padding: 4px 6px 8px; }
-  .note-card .actions button { flex-basis: calc(50% - 3px); height: 30px; font-size: 12px; padding: 0 2px; }
-  .note-card .actions .del-note { flex-basis: 100%; }
+  .note-card .card-more { top: 4px; right: 4px; width: 30px; min-width: 30px; height: 30px; font-size: 16px; }
 }
 .empty { text-align: center; color: #777; }
 
@@ -146,6 +193,7 @@ button.primary { background: #26468c; color: #fff; border-color: #26468c; }
 .new-folder { margin: 8px; color: #26468c; }
 
 .list-tools { padding: 10px 20px 0; display: flex; flex-direction: column; gap: 8px; }
+.list-tools[hidden] { display: none; }
 .tools-row { display: flex; align-items: center; gap: 8px; }
 .tools-row select { padding: 0 6px; }
 .tools-row input {
@@ -159,7 +207,6 @@ button.primary { background: #26468c; color: #fff; border-color: #26468c; }
 #search { flex: 1; }
 #date-from, #date-to { width: 150px; }
 .tilde { color: #777; }
-#btn-folders.active { background: #e3e9f7; color: #26468c; border-color: #9fb0d8; }
 
 /* ドラッグ: 掴んだカードの影と、元の場所 */
 .note-card.dragging { opacity: .35; }
@@ -431,7 +478,6 @@ button:disabled { opacity: .4; }
 .cloud.saving i { background: #1e56c8; }
 .cloud.expired i, .cloud.conflict i { background: #ee7a10; }
 .cloud.error i { background: #d0302a; }
-.header-buttons button.warn { border-color: #ee7a10; color: #b35500; }
 
 /* display を指定しているクラスより hidden を優先する */
 .seg[hidden], .menu-label[hidden], .menu-note[hidden] { display: none; }
@@ -516,4 +562,5 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
     transition-delay: 0s !important;
   }
   button:not(:disabled):active { transform: none !important; }
+  .pop-menu { animation: none !important; }
 }

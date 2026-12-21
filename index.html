@@ -19,12 +19,20 @@
   <!-- ===== ノート一覧画面 ===== -->
   <section id="list-screen" class="screen">
     <header class="list-header">
-      <h1>手書きノート</h1>
+      <div class="header-left">
+        <button id="btn-folders" class="icon-btn" title="フォルダの列を出す・たたむ">
+          <svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 014.5 5h4.4l2 2h8.6A1.5 1.5 0 0121 8.5v9a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 17.5z"/></svg>
+        </button>
+        <h1>手書きノート</h1>
+      </div>
       <div class="header-buttons">
-        <button id="btn-import" title="JSONのバックアップからノートを読み込む">読み込み</button>
-        <button id="btn-pdf">PDF取り込み</button>
-        <button id="btn-drive">Googleドライブ</button>
-        <button id="btn-sync">PC同期</button>
+        <!-- 検索・絞り込みのバーを開け閉めする。条件が効いている間は右上に印(i)を出す -->
+        <button id="btn-search" class="icon-btn" title="検索・絞り込み・並び替え">
+          <svg viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 015.96 12.05l4.25 4.24-1.42 1.42-4.24-4.25A7.5 7.5 0 1110.5 3zm0 2a5.5 5.5 0 100 11 5.5 5.5 0 000-11z"/></svg>
+          <i class="mark" hidden></i>
+        </button>
+        <!-- タップで「Googleドライブ」「PC同期」のメニュー。未保存の数は badge に出す -->
+        <button id="btn-sync-menu" class="menu-btn">同期<span id="sync-badge" class="badge" hidden></span></button>
         <button id="btn-list-settings" class="icon-btn" title="設定">
           <svg viewBox="0 0 24 24"><path d="M13.7 2l.5 2.6a8 8 0 012 1.1l2.5-.9 1.7 3-2 1.7a8 8 0 010 2.3l2 1.7-1.7 3-2.5-.9a8 8 0 01-2 1.1l-.5 2.6h-3.4l-.5-2.6a8 8 0 01-2-1.1l-2.5.9-1.7-3 2-1.7a8 8 0 010-2.3l-2-1.7 1.7-3 2.5.9a8 8 0 012-1.1l.5-2.6zM12 8.5a3.5 3.5 0 100 7 3.5 3.5 0 000-7z"/></svg>
         </button>
@@ -38,11 +46,9 @@
         <button id="btn-new-folder" class="new-folder">＋ フォルダ</button>
       </nav>
       <div class="list-main">
-        <div class="list-tools">
+        <!-- 検索・絞り込みのバー。普段はたたんでおき、上の虫めがねで開く(開け閉めは端末に保存) -->
+        <div id="list-tools" class="list-tools" hidden>
           <div class="tools-row">
-            <button id="btn-folders" class="icon-btn" title="フォルダの列を出す・たたむ">
-              <svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 014.5 5h4.4l2 2h8.6A1.5 1.5 0 0121 8.5v9a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 17.5z"/></svg>
-            </button>
             <input id="search" type="search" placeholder="ノート名で検索" autocomplete="off" enterkeyhint="search">
             <select id="sort" title="並び替え">
               <option value="updated-desc">更新日 新しい順</option>
@@ -230,7 +236,7 @@
     <div class="dlg-footer"><button id="folder-close">閉じる</button></div>
   </dialog>
 
-  <!-- ===== ノートの移動先(一覧画面。カードの「移動」) ===== -->
+  <!-- ===== ノートの移動先(一覧画面。カードの「…」→「移動」) ===== -->
   <dialog id="move-dialog" class="menu-dialog">
     <h2 id="move-title">移動先</h2>
     <div id="move-list" class="menu-list"></div>
@@ -339,6 +345,10 @@
 
   <!-- JSON 読み込み用(一覧・書き出し・PC同期の各画面から共通で使う) -->
   <input id="restore-file" type="file" accept=".json,application/json" hidden>
+
+  <!-- ボタンの下に出す小さなメニュー(新規ノート・同期・カードの「…」で共通)。外をタップすると閉じる -->
+  <div id="pop-backdrop" class="pop-backdrop" hidden></div>
+  <div id="pop-menu" class="pop-menu" role="menu" hidden></div>
 
   <div id="toast" class="toast"></div>
 

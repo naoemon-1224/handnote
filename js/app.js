@@ -53,6 +53,7 @@ const DEFAULT_SETTINGS = {
   listSort: 'updated-desc', // 一覧の並び順(項目-向き)
   listCols: 4,           // 一覧で1行に並べる数(2〜6)
   folderPane: true,      // フォルダの列を出す
+  listTools: false,      // 検索・絞り込みのバーを開いておく
   driveAuto: true,  // Drive への自動保存(ログインしている時だけ働く)
 };
 const LS_SETTINGS = 'handnote.settings';
@@ -172,6 +173,58 @@ async function showThumb(el, n) {
   el.classList.remove('loading');
 }
 
+// ===== 小さなメニュー(ボタンの下に出す。新規ノート・同期・カードの「…」で共通) =====
+// items: [{ label, sub(小さい説明), id, cls, disabled, run }]。
+// run はタップの処理の中でそのまま呼ぶ(ファイル選択やログイン画面は、タップの瞬間にしか開けないため)
+const popMenu = $('pop-menu');
+const popBackdrop = $('pop-backdrop');
+let popAnchor = null;
+
+function openMenu(anchor, items) {
+  closeMenu();
+  popMenu.replaceChildren(...items.filter(Boolean).map((it) => {
+    const b = document.createElement('button');
+    b.setAttribute('role', 'menuitem');
+    if (it.id) b.id = it.id;
+    if (it.cls) b.className = it.cls;
+    b.disabled = !!it.disabled;
+    const label = document.createElement('span');
+    label.textContent = it.label;
+    b.append(label);
+    if (it.sub) {
+      const sub = document.createElement('small');
+      sub.textContent = it.sub;
+      b.append(sub);
+    }
+    b.addEventListener('click', () => { closeMenu(); it.run(); });
+    return b;
+  }));
+  popAnchor = anchor;
+  anchor.classList.add('open');
+  popBackdrop.hidden = popMenu.hidden = false;
+  // ボタンの下に、右端をそろえて出す。下に入りきらなければ上に出す
+  const r = anchor.getBoundingClientRect();
+  const w = popMenu.offsetWidth;
+  const h = popMenu.offsetHeight;
+  const left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8));
+  let top = r.bottom + 6;
+  if (top + h > innerHeight - 8) top = Math.max(8, r.top - h - 6);
+  popMenu.style.left = left + 'px';
+  popMenu.style.top = top + 'px';
+}
+
+function closeMenu() {
+  if (!popAnchor) return;
+  popAnchor.classList.remove('open');
+  popAnchor = null;
+  popBackdrop.hidden = popMenu.hidden = true;
+}
+// 外をタップしたら閉じるだけにする(下にあるノートが開いたりしないよう、幕で受け止める)
+popBackdrop.addEventListener('click', closeMenu);
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+window.addEventListener('resize', closeMenu);
+document.addEventListener('visibilitychange', closeMenu);
+
 // 一覧の状態。検索と日付の絞り込みは端末に保存しない(アプリを開き直すと解除)
 const filter = { text: '', field: 'updated', from: '', to: '' };
 let listNotes = [];          // 端末のノート
@@ -197,6 +250,7 @@ async function showList() {
   thumbObserver.disconnect();
   thumbUrls.forEach((u) => URL.revokeObjectURL(u));
   thumbUrls = [];
+  if (popAnchor && popAnchor.closest('.note-card')) closeMenu(); // 作り直すカードのメニューは閉じる
   cards.clear();
   for (const n of notes) cards.set(n.id, makeCard(n));
   renderFolders();
@@ -224,27 +278,24 @@ function makeCard(n) {
   meta.append(name, info);
   meta.addEventListener('click', () => openNote(n.id));
 
-  const actions = document.createElement('div');
-  actions.className = 'actions';
-  const rename = document.createElement('button');
-  rename.innerHTML = '<span class="long">名前変更</span><span class="short">名前</span>';
-  rename.title = '名前変更';
-  rename.addEventListener('click', async () => {
-    const t = prompt('ノートの名前', n.title);
-    if (t && t.trim()) { n.title = t.trim(); n.updated = Date.now(); await db.save({ note: n }); auto.noteChanged(); showList(); }
-  });
-  const move = document.createElement('button');
-  move.textContent = '移動';
-  move.className = 'move-note';
-  move.addEventListener('click', () => openMove(n));
-  const del = document.createElement('button');
-  del.textContent = '削除';
-  del.className = 'del-note';
-  del.addEventListener('click', () => askDelete(n));
-  actions.append(rename, move, del);
+  // 右上の「…」: 名前変更・移動・削除のメニュー
+  const more = document.createElement('button');
+  more.className = 'card-more';
+  more.textContent = '…';
+  more.title = '名前変更・移動・削除';
+  more.addEventListener('click', () => openMenu(more, [
+    { label: '名前を変更', cls: 'rename-note', run: () => renameNote(n) },
+    { label: '移動', cls: 'move-note', run: () => openMove(n) },
+    { label: '削除', cls: 'del-note danger', run: () => askDelete(n) },
+  ]));
 
-  card.append(thumb, meta, actions);
+  card.append(thumb, meta, more);
   return card;
+}
+
+async function renameNote(n) {
+  const t = prompt('ノートの名前', n.title);
+  if (t && t.trim()) { n.title = t.trim(); n.updated = Date.now(); await db.save({ note: n }); auto.noteChanged(); showList(); }
 }
 
 // 左のフォルダの列
@@ -322,10 +373,26 @@ function renderNotes() {
   const empty = $('empty-msg');
   empty.hidden = shown.length > 0;
   empty.textContent = !listNotes.length ? 'ノートがありません。「＋ 新規ノート」で作成してください。'
-    : filtered ? '条件に合うノートがありません。'
+    : filtered ? (settings.listTools ? '条件に合うノートがありません。' : '条件に合うノートがありません。右上の虫めがねから、検索・絞り込みの条件を変えられます。')
       : 'このフォルダにはノートがありません。ノートを長押しして、ここへドラッグすると移せます。';
   $('btn-clear-filter').hidden = !filtered;
+  // バーを閉じていても、条件が効いていることが分かるよう、虫めがねに印を付ける
+  $('btn-search').querySelector('.mark').hidden = !filtered;
+  $('btn-search').title = filtered ? '検索・絞り込み・並び替え(条件が効いています)' : '検索・絞り込み・並び替え';
 }
+
+// 検索・絞り込みのバーの開け閉め
+function renderTools() {
+  $('list-tools').hidden = !settings.listTools;
+  $('btn-search').classList.toggle('active', settings.listTools);
+}
+renderTools();
+$('btn-search').addEventListener('click', () => {
+  settings.listTools = !settings.listTools;
+  saveSettings();
+  renderTools();
+  renderNotes();
+});
 
 // 検索・絞り込み・並び替え・列数
 $('sort').value = settings.listSort;
@@ -576,7 +643,7 @@ function renderDelete() {
   if (!account) reason = 'Googleにログインしていないため、Driveからは削除できません。';
   else if (!saved) reason = 'このノートは、まだDriveに保存していません。';
   else if (status === 'waiting') reason = 'Googleに再接続しています…';
-  else if (status !== 'signedIn') reason = 'Googleとの接続が切れています。「Googleドライブ」から再接続すると、Driveからも削除できます。';
+  else if (status !== 'signedIn') reason = 'Googleとの接続が切れています。「同期」→「Googleドライブ」から再接続すると、Driveからも削除できます。';
 
   $('delete-local').textContent = saved ? 'この端末から削除(Driveには残す)' : 'この端末から削除';
   $('delete-local').disabled = !!busy;
@@ -638,12 +705,18 @@ function formatDate(t) {
   return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-$('btn-new-note').addEventListener('click', async () => {
+async function newBlankNote() {
   const d = new Date();
   const n = await db.createNote(`ノート ${d.getMonth() + 1}/${d.getDate()}`, { bg: settings.newBg, orient: settings.newOrient, folderId: folderForNew() });
   auto.noteChanged();
   openNote(n.id);
-});
+}
+// 「＋ 新規ノート」: 白紙・PDF 取り込み・JSON の読み込みをまとめたメニュー
+$('btn-new-note').addEventListener('click', (e) => openMenu(e.currentTarget, [
+  { label: '白紙のノート', id: 'menu-blank', run: newBlankNote },
+  { label: 'PDFを取り込む', sub: 'PDF 1つが新しいノートになります', id: 'menu-pdf', run: () => $('pdf-file').click() },
+  { label: 'バックアップから読み込む', sub: '書き出したJSONファイルからノートを戻します', id: 'menu-import', run: () => pickImportFile((msg) => toast(msg, 4000)) },
+]));
 
 // ===== 編集画面 =====
 async function openNote(id, startPage = 0) {
@@ -1161,7 +1234,6 @@ function formatSize(n) {
 const pdfDialog = $('pdf-dialog');
 let pdfImport = null; // 取り込み中の { cancelled }
 
-$('btn-pdf').addEventListener('click', () => $('pdf-file').click());
 $('pdf-file').addEventListener('change', (e) => {
   const file = e.target.files[0];
   e.target.value = '';
@@ -1242,14 +1314,25 @@ function renderDrive() {
   $('drive-env').textContent = `開き方: ${standalone ? 'ホーム画面のアプリ' : 'ブラウザ'} / 状態: ${s.status}`;
 }
 auth.onAuthChange(() => { renderDrive(); renderDriveData(); });
-$('btn-drive').addEventListener('click', () => {
+// 「同期」: Googleドライブ・PC同期のメニュー。Drive の状態は下に小さく出す
+let lastAutoState = { kind: 'off', unsaved: 0 };
+const DRIVE_SUB = { expired: '接続が切れています', error: '保存できませんでした', conflict: '競合があります' };
+$('btn-sync-menu').addEventListener('click', (e) => {
+  const s = lastAutoState;
+  const sub = s.kind === 'off' ? '' : DRIVE_SUB[s.kind] || (s.unsaved ? `未保存 ${s.unsaved}冊` : '保存済み');
+  openMenu(e.currentTarget, [
+    { label: 'Googleドライブ', sub, id: 'menu-drive', cls: DRIVE_SUB[s.kind] ? 'warn' : '', run: openDriveDialog },
+    { label: 'PC同期', sub: 'PCの同期サーバーへ送る・戻す', id: 'menu-sync', run: openSyncDialog },
+  ]);
+});
+function openDriveDialog() {
   auth.prepare();
   $('drive-auto').checked = settings.driveAuto;
   setStatus($('drive-status'), '');
   renderDrive();
   renderDriveData();
   driveDialog.showModal();
-});
+}
 $('drive-close').addEventListener('click', () => driveDialog.close());
 // 同期中はダイアログを閉じさせない(同期中のノートを編集できてしまうのを防ぐ)
 driveDialog.addEventListener('cancel', (e) => { if (driveBusy) e.preventDefault(); });
@@ -1369,8 +1452,13 @@ auto.initAutoSave({
     btn.className = 'cloud ' + s.kind + (still ? ' still' : '');
     btn.title = s.kind === 'off' ? '' : CLOUD_TEXT[s.kind](s);
     renderCloud();
-    $('btn-drive').textContent = s.kind !== 'off' && s.unsaved ? `Googleドライブ(未保存 ${s.unsaved})` : 'Googleドライブ';
-    $('btn-drive').classList.toggle('warn', s.kind === 'expired' || s.kind === 'error');
+    // 一覧の「同期」ボタン: 未保存の数を小さな丸で出し、接続切れ・失敗の時はオレンジにする
+    lastAutoState = s;
+    const badge = $('sync-badge');
+    badge.hidden = s.kind === 'off' || !s.unsaved;
+    badge.textContent = s.unsaved;
+    $('btn-sync-menu').classList.toggle('warn', s.kind === 'expired' || s.kind === 'error');
+    $('btn-sync-menu').title = s.kind === 'off' ? 'Googleドライブ・PC同期' : CLOUD_TEXT[s.kind](s);
   },
   onDone: async (t) => {
     if (t.conflicts) toast('両方で変更されていたので、古い方を「競合コピー」として残しました', 5000);
@@ -1388,7 +1476,7 @@ $('canvas-wrap').addEventListener('pointerdown', () => {
 }, { capture: true, passive: true });
 // iPad の Safari は、touchstart を受け取る要素の中でないと :active(押し込みの見た目)が効かないことがある。
 // キャンバスの入力には関わらないよう、ボタンのある場所にだけ付ける
-for (const el of document.querySelectorAll('.list-header, .note-grid, .topbar, #palette, dialog')) {
+for (const el of document.querySelectorAll('.list-header, .list-tools, .note-grid, .topbar, #palette, #pop-menu, dialog')) {
   el.addEventListener('touchstart', () => {}, { passive: true });
 }
 function renderCloud() {
@@ -1405,7 +1493,7 @@ $('btn-cloud').addEventListener('click', () => {
 //   - 書いている途中に割り込まないよう、キャンバス・道具パレット・元に戻す では行わない。
 //   - 確認画面・ファイル選択・共有を開くボタンも除く(同時に開くと、元の操作の方が止められることがある)。
 const RECONNECT_TAPS = [
-  '#btn-new-note', '#btn-list-settings', '.del-note', '.move-note', '.folder-item', '#btn-new-folder', '#folder-close', '#move-close', '#btn-drive', '#btn-sync', '.note-card .thumb', '.note-card .meta',
+  '#menu-blank', '#btn-list-settings', '.del-note', '.move-note', '.folder-item', '#btn-new-folder', '#folder-close', '#move-close', '#menu-drive', '#menu-sync', '.note-card .thumb', '.note-card .meta',
   '#btn-back', '#btn-prev', '#btn-next', '#page-label', '#btn-export', '#btn-settings',
   '#btn-add-page', '#btn-add-page-before', '#settings-close', '#page-close', '#export-close', '#sync-close',
 ].join(',');
@@ -1434,7 +1522,7 @@ $('drive-auto').addEventListener('change', (e) => {
 // ===== PC同期ダイアログ(一覧画面) =====
 const syncDialog = $('sync-dialog');
 
-$('btn-sync').addEventListener('click', () => {
+function openSyncDialog() {
   const s = sync.getSyncSettings();
   $('sync-url').value = s.url;
   $('sync-token').value = s.token;
@@ -1442,7 +1530,7 @@ $('btn-sync').addEventListener('click', () => {
   $('sync-share').hidden = true;
   setStatus($('sync-status'), '');
   syncDialog.showModal();
-});
+}
 $('sync-close').addEventListener('click', () => { saveSyncForm(); syncDialog.close(); });
 
 function saveSyncForm() {
@@ -1519,7 +1607,6 @@ $('restore-file').addEventListener('change', async (e) => {
   }
 });
 
-$('btn-import').addEventListener('click', () => pickImportFile((msg) => toast(msg, 4000)));
 $('sync-file').addEventListener('click', () => pickImportFile((msg, err) => setStatus($('sync-status'), msg, err)));
 $('export-import').addEventListener('click', () => {
   $('export-share').hidden = true;
