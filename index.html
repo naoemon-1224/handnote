@@ -31,8 +31,50 @@
         <button id="btn-new-note" class="primary">＋ 新規ノート</button>
       </div>
     </header>
-    <div id="note-grid" class="note-grid"></div>
-    <p id="empty-msg" class="empty" hidden>ノートがありません。「＋ 新規ノート」で作成してください。</p>
+    <div class="list-body">
+      <!-- フォルダの列。「すべて」「未分類」は固定。ノートを長押しで掴んで、ここへ落とすと移せる -->
+      <nav id="folder-pane" class="folder-pane">
+        <div id="folder-list" class="folder-list"></div>
+        <button id="btn-new-folder" class="new-folder">＋ フォルダ</button>
+      </nav>
+      <div class="list-main">
+        <div class="list-tools">
+          <div class="tools-row">
+            <button id="btn-folders" class="icon-btn" title="フォルダの列を出す・たたむ">
+              <svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 014.5 5h4.4l2 2h8.6A1.5 1.5 0 0121 8.5v9a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 17.5z"/></svg>
+            </button>
+            <input id="search" type="search" placeholder="ノート名で検索" autocomplete="off" enterkeyhint="search">
+            <select id="sort" title="並び替え">
+              <option value="updated-desc">更新日 新しい順</option>
+              <option value="updated-asc">更新日 古い順</option>
+              <option value="created-desc">作成日 新しい順</option>
+              <option value="created-asc">作成日 古い順</option>
+              <option value="title-asc">名前 あ→ん</option>
+              <option value="title-desc">名前 ん→あ</option>
+            </select>
+            <select id="cols" title="1行に並べる数">
+              <option value="2">2列</option>
+              <option value="3">3列</option>
+              <option value="4">4列</option>
+              <option value="5">5列</option>
+              <option value="6">6列</option>
+            </select>
+          </div>
+          <div class="tools-row">
+            <select id="date-field" title="絞り込む日付">
+              <option value="updated">更新日</option>
+              <option value="created">作成日</option>
+            </select>
+            <input id="date-from" type="date" aria-label="この日から">
+            <span class="tilde">〜</span>
+            <input id="date-to" type="date" aria-label="この日まで">
+            <button id="btn-clear-filter" hidden>条件をクリア</button>
+          </div>
+        </div>
+        <div id="note-grid" class="note-grid"></div>
+        <p id="empty-msg" class="empty" hidden>ノートがありません。「＋ 新規ノート」で作成してください。</p>
+      </div>
+    </div>
   </section>
 
   <!-- ===== 編集画面 ===== -->
@@ -177,6 +219,25 @@
   </dialog>
 
   <!-- ===== ページメニュー(ページ番号をタップ) ===== -->
+  <!-- ===== フォルダのメニュー(一覧画面。フォルダの「…」) ===== -->
+  <dialog id="folder-dialog" class="menu-dialog">
+    <h2 id="folder-dialog-title">フォルダ</h2>
+    <div class="menu-list">
+      <button id="folder-rename">名前を変更</button>
+      <button id="folder-delete" class="danger">フォルダを削除</button>
+    </div>
+    <p class="menu-note">フォルダを削除しても、中のノートは消えません。「未分類」に戻ります。</p>
+    <div class="dlg-footer"><button id="folder-close">閉じる</button></div>
+  </dialog>
+
+  <!-- ===== ノートの移動先(一覧画面。カードの「移動」) ===== -->
+  <dialog id="move-dialog" class="menu-dialog">
+    <h2 id="move-title">移動先</h2>
+    <div id="move-list" class="menu-list"></div>
+    <p class="menu-note">ノートを長押しして、左のフォルダへドラッグしても移せます。</p>
+    <div class="dlg-footer"><button id="move-close">閉じる</button></div>
+  </dialog>
+
   <dialog id="page-dialog" class="menu-dialog">
     <h2 id="page-dialog-title">ページ</h2>
     <p class="menu-note" id="pdf-page-note" hidden></p>

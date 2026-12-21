@@ -2,9 +2,9 @@
 //
 // 1ノート分の形式:
 //   { format: 'handnote-note', version: 1,
-//     note:  { id, type, title, created, updated, pages: [ページID...] },
+//     note:  { id, type, title, created, updated, pages: [ページID...], folderId, folderMoved },
 //     pages: [ { id, bg, strokes: [ { c, w, pts: [x, y, 筆圧, 時刻, ...] } ] } ] }
-// 全ノートをまとめた形式: { format: 'handnote-backup', version: 1, notes: [上の形式の配列] }
+// 全ノートをまとめた形式: { format: 'handnote-backup', version: 1, notes: [上の形式の配列], folders: [フォルダ] }
 
 import * as db from './db.js';
 import { renderPageCanvas } from './renderer.js';
@@ -36,7 +36,8 @@ export async function noteToBackup(note, pages) {
     format: 'handnote-note',
     version: 1,
     note: { id: note.id, type: note.type || 'blank', title: note.title, created: note.created, updated: note.updated, pages: note.pages,
-      ...(note.pdf ? { pdf: note.pdf } : {}) }, // PDF 本体は含まない(書き込みだけ)
+      ...(note.pdf ? { pdf: note.pdf } : {}), // PDF 本体は含まない(書き込みだけ)
+      ...(note.folderId || note.folderMoved ? { folderId: note.folderId || null, folderMoved: note.folderMoved || 0 } : {}) },
     pages: pages.map((p) => ({
       id: p.id,
       bg: p.bg,
@@ -53,7 +54,7 @@ export async function allNotesBackup() {
   const notes = await db.listNotes();
   const list = [];
   for (const n of notes) list.push(await noteToBackup(n));
-  return { format: 'handnote-backup', version: 1, notes: list };
+  return { format: 'handnote-backup', version: 1, notes: list, folders: (await db.listFolders()).filter((f) => !f.deleted) };
 }
 
 // 1ページ目からサムネイル画像を作る
@@ -76,6 +77,11 @@ export async function importBackup(data) {
   else throw new Error('手書きノートのバックアップファイルではありません');
 
   const result = { added: 0, updated: 0, skipped: 0 };
+  // フォルダ: この端末に無いもの、バックアップの方が新しいものだけを入れる
+  if (Array.isArray(data.folders)) {
+    const mine = new Map((await db.listFolders()).map((f) => [f.id, f]));
+    await db.putFolders(data.folders.filter((f) => f && f.id && f.name && !((mine.get(f.id) || {}).updated >= f.updated)));
+  }
   for (const item of items) {
     const src = item.note;
     const existing = await db.getNote(src.id);
@@ -101,6 +107,7 @@ export async function importBackup(data) {
       pages: pages.map((p) => p.id),
       thumb: existing && src.pdf ? existing.thumb : pages.length ? await makeThumb(pages[0]) : null,
       ...(src.pdf ? { pdf: src.pdf } : {}),
+      ...(src.folderId || src.folderMoved ? { folderId: src.folderId || null, folderMoved: src.folderMoved || 0 } : {}),
     };
     await db.putNotes([{ note, pages }]); // 古いページの削除も含めて一度に入れ替える
     if (existing) result.updated++; else result.added++;

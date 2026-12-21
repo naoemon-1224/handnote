@@ -2,6 +2,7 @@
 //
 // note.json:
 //   { format: 'handnote-drive-note', version: 1, id, type: 'blank'|'pdf', title, created, updated,
+//     folderId, folderMoved,                           … 入っているフォルダと、移した日時(未分類で移したことが無ければ無い)
 //     pages: [ { id, updated, fileId } ] }            … ページの並び順どおり
 //   PDF のノート(version: 2)ではさらに
 //     pdf: { file, name, size, pages, fileId }         … fileId = Drive の original.pdf
@@ -91,7 +92,8 @@ export function untouchedPage(entry, noteId) {
 }
 
 // pages: アプリ内のページ, sent: { ページID: { updated, fileId } }, pdfFileId: Drive の original.pdf
-export function encodeNote(note, pages, sent, pdfFileId) {
+// folder: Drive に書くフォルダ { id, moved }
+export function encodeNote(note, pages, sent, pdfFileId, folder) {
   return {
     format: NOTE_FORMAT,
     version: versionOf(note.pdf),
@@ -100,6 +102,7 @@ export function encodeNote(note, pages, sent, pdfFileId) {
     title: note.title,
     created: note.created,
     updated: note.updated,
+    ...(folder.id || folder.moved ? { folderId: folder.id, folderMoved: folder.moved } : {}),
     ...(note.pdf ? { pdf: { ...note.pdf, fileId: pdfFileId } } : {}),
     pages: pages.map((p) => ({
       id: p.id, ...sent[p.id],
@@ -121,4 +124,9 @@ function check(data, format) {
   if (!data || data.format !== format) throw new Error('手書きノートのデータではありません');
   // 新しい版のアプリが書いた形式を、知らないまま読んで壊さない
   if (data.version > VERSION) throw new Error('新しい版のアプリで保存されています。アプリを更新してください');
+}
+
+// ノート(アプリ内・note.json のどちらでも)のフォルダ { id, moved }
+export function folderOf(n) {
+  return { id: (n && typeof n.folderId === 'string' && n.folderId) || null, moved: (n && Number(n.folderMoved)) || 0 };
 }

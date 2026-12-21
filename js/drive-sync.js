@@ -17,7 +17,11 @@
 //     localUpdated,                … その時のこの端末のノートの更新日時(null = 送る変更あり)
 //     pdfKey, pdfFileId,           … 端末の PDF 本体の ID と、Drive の original.pdf
 //     pdfSession,                  … original.pdf を送っている途中の送り先URL(続きから送るため)
+//     folder: { id, moved },       … Drive の note.json に書いてあるフォルダ(最後に同期した時点)
 //     pages: { ページID: { updated, fileId } } }  … fileId が null = 何も書いていない PDF のページ
+//
+// フォルダ: ノートを移しても中身の更新日時は変えず、「後から移した方」を採る。移動だけなら送るのは note.json だけで、
+//   移動と書き込みが別の端末で起きても競合コピーは作らない。フォルダの一覧は handnote/folders.json(下の「フォルダの一覧」)
 //
 // 競合: 更新日時が新しい方を採用し、古い方は「競合コピー」という別ノートで残す。
 
@@ -25,7 +29,7 @@ import * as db from './db.js';
 import * as api from './drive-api.js';
 import { errorText } from './errors.js';
 import { getAuthState } from './google-auth.js';
-import { encodeNote, encodePage, decodeNote, decodePage, isUntouched, untouchedPage } from './note-format.js';
+import { encodeNote, encodePage, decodeNote, decodePage, isUntouched, untouchedPage, folderOf } from './note-format.js';
 import { makeThumb, THUMB_WIDTH } from './backup.js';
 import { PdfSource, cacheLib } from './pdf-view.js';
 
@@ -74,6 +78,7 @@ function newRecord(account, noteId) {
   return {
     key: `${account}:${noteId}`, account, noteId, hidden: false, title: '',
     folderId: null, fileId: null, rev: null, pendingRev: null, pendingUpdated: null, localUpdated: null, pages: {},
+    folder: { id: null, moved: 0 },
     pdfKey: null, pdfFileId: null, pdfSession: null,
   };
 }
@@ -82,12 +87,13 @@ function newRecord(account, noteId) {
 const pdfOf = (rec) => ({ pdfKey: rec.pdfKey || null, pdfFileId: rec.pdfFileId || null });
 const pdfFromRemote = (remoteNote) => (remoteNote.pdf ? { pdfKey: remoteNote.pdf.file, pdfFileId: remoteNote.pdf.fileId } : {});
 
-// まだ Drive に保存していないノートの数
+// まだ Drive に保存していないノートの数(フォルダの一覧を変えていれば、それも1つと数える)
 export async function countUnsaved() {
   const { account } = getAuthState();
   if (!account) return 0;
   const recs = await loadRecords(account.id);
-  return (await db.listNotes()).filter((n) => isLocalChanged(n, recs.get(n.id))).length;
+  const notes = (await db.listNotes()).filter((n) => isLocalChanged(n, recs.get(n.id))).length;
+  return notes + (await foldersChanged(account.id) ? 1 : 0);
 }
 
 // この端末で削除したが、Drive には残っているノート
@@ -98,7 +104,10 @@ export async function listHidden() {
   return [...(await loadRecords(account.id)).values()].filter((r) => r.hidden && r.fileId && !local.has(r.noteId));
 }
 
-const isLocalChanged = (note, rec) => !rec || !rec.rev || rec.localUpdated !== note.updated;
+// 中身を変えた、または Drive より後にフォルダを移した
+const isLocalChanged = (note, rec) => !rec || !rec.rev || rec.localUpdated !== note.updated
+  || folderOf(note).moved > folderOf(rec.folder && { folderId: rec.folder.id, folderMoved: rec.folder.moved }).moved;
+const recFolder = (rec) => (rec && rec.folder) || { id: null, moved: 0 };
 
 // Drive のページ一覧を記録用の形にする。更新日時が不明なページは、内容が同じと言い切れないので -1 にする
 function pagesFromRemote(remoteNote) {
@@ -215,20 +224,23 @@ async function upload(noteId, rec, remote, ctx, discard) {
   }
 
   // 3. note.json を更新する。ここで初めて新しい内容に切り替わる
+  // フォルダは、この端末と Drive のうち後から移した方(このノートを開いていて、Drive の移動を反映できていない時のため)
+  const mine = folderOf(note);
+  const folder = mine.moved >= recFolder(rec).moved ? mine : recFolder(rec);
   const rev = db.uid();
-  await db.putSyncRecord({ ...rec, pendingRev: rev, pendingUpdated: note.updated, pendingPages: sent });
+  await db.putSyncRecord({ ...rec, pendingRev: rev, pendingUpdated: note.updated, pendingPages: sent, pendingFolder: folder });
   const meta = {
     name: 'note.json',
     description: note.title,
     appProperties: { handnote: 'note', noteId, rev, updated: String(note.updated) },
     ...(remote ? {} : { parents: [rec.folderId] }),
   };
-  const data = encodeNote(note, pages, sent, rec.pdfFileId);
+  const data = encodeNote(note, pages, sent, rec.pdfFileId, folder);
   const file = await api.uploadFile(remote ? remote.id : null, meta, json(data));
   const before = rec.pages;
   await db.putSyncRecord({
     ...newRecord(rec.account, noteId), title: note.title,
-    folderId: rec.folderId, fileId: file.id, rev, localUpdated: note.updated, pages: sent, ...pdfOf(rec),
+    folderId: rec.folderId, fileId: file.id, rev, localUpdated: note.updated, pages: sent, folder, ...pdfOf(rec),
     hidden: !(await db.getNote(noteId)), // 送っている間に端末で削除された場合
   });
 
@@ -308,6 +320,7 @@ async function fetchNote(data, rec, ctx) {
     id: data.id, type: data.type || 'blank', title: data.title, created: data.created, updated: data.updated,
     pages: pages.map((p) => p.id), thumb: await noteThumb(pages[0], body),
     ...(pdf ? { pdf } : {}),
+    ...(data.folderId || data.folderMoved ? { folderId: folderOf(data).id, folderMoved: folderOf(data).moved } : {}),
   };
   return { note, pages, file };
 }
@@ -319,6 +332,7 @@ function syncedRecord(account, note, pages, remote, remoteNote) {
     folderId: (remote.parents && remote.parents[0]) || null, fileId: remote.id,
     rev: remote.appProperties.rev, localUpdated: note.updated,
     pages: Object.fromEntries(pages.map((p) => [p.id, { updated: p.updated || 0, fileId: files.get(p.id) || null }])),
+    folder: folderOf(remoteNote),
     ...pdfFromRemote(remoteNote),
   };
 }
@@ -356,7 +370,7 @@ async function resolveConflict(local, rec, remote, ctx) {
     const next = {
       ...newRecord(rec.account, local.id), title: remoteNote.title,
       folderId: (remote.parents && remote.parents[0]) || rec.folderId, fileId: remote.id,
-      rev: remote.appProperties.rev, localUpdated: null, pages: pagesFromRemote(remoteNote),
+      rev: remote.appProperties.rev, localUpdated: null, pages: pagesFromRemote(remoteNote), folder: folderOf(remoteNote),
       ...pdfFromRemote(remoteNote),
     };
     await db.putNotes([conflictCopy(theirs)], { rec: next, expect, file });
@@ -382,7 +396,7 @@ async function syncNote(mode, noteId, ctx) {
   const saving = mode !== 'load';
   // 置き換わった古いページ: 手動保存ではゴミ箱へ。自動保存は回数が多く、ゴミ箱が容量を使い続けるので完全に消す
   const discard = mode === 'auto' ? api.remove : api.trash;
-  const local = await db.getNote(noteId);
+  let local = await db.getNote(noteId);
   let rec = recs.get(noteId) || newRecord(account, noteId);
   if (!local && (saving || rec.hidden)) return;
   let remote = await findRemote(remotes, rec, noteId);
@@ -394,7 +408,7 @@ async function syncNote(mode, noteId, ctx) {
     rec = {
       ...newRecord(account, noteId), hidden: rec.hidden, title: rec.title,
       folderId: rec.folderId, fileId: remote.id,
-      rev: rec.pendingRev, localUpdated: rec.pendingUpdated, pages: rec.pendingPages, ...pdfOf(rec),
+      rev: rec.pendingRev, localUpdated: rec.pendingUpdated, pages: rec.pendingPages, folder: rec.pendingFolder || recFolder(rec), ...pdfOf(rec),
     };
     await db.putSyncRecord(rec);
   }
@@ -420,9 +434,29 @@ async function syncNote(mode, noteId, ctx) {
     rec = {
       ...newRecord(account, noteId), title: rn.title, folderId: (remote.parents && remote.parents[0]) || null,
       fileId: remote.id, rev: remote.appProperties.rev, localUpdated: local.updated, pages: pagesFromRemote(rn),
-      ...pdfFromRemote(rn),
+      folder: folderOf(rn), ...pdfFromRemote(rn),
     };
     await db.putSyncRecord(rec);
+  }
+
+  // 他の端末がフォルダを移しただけ(中身の更新日時が同じ)なら、中身の競合にはせず、記録を進める
+  if (rec.rev && remote.appProperties.rev !== rec.rev && Number(remote.appProperties.updated) === rec.localUpdated) {
+    rec = { ...rec, rev: remote.appProperties.rev, fileId: remote.id, folder: folderOf(await readRemoteNote(remote)) };
+    await db.putSyncRecord(rec);
+  }
+  // Drive の方が後から移していれば、この端末のノートも移す(開いている間は、閉じてから)
+  if (rec.rev && recFolder(rec).moved > folderOf(local).moved && ctx.canReplace(noteId)) {
+    await db.setNoteFolder(noteId, recFolder(rec));
+    ctx.total.folders = true;
+    local = await db.getNote(noteId);
+    if (!local) return;
+  }
+
+  // この端末ではフォルダを移しただけで、Drive では他の端末が中身を変えていた → 競合にはせず、
+  // Drive の中身はそのままフォルダだけを書き換える(中身は、この後「Drive の方が新しい」として扱う)
+  if (rec.rev && rec.localUpdated === local.updated && rec.rev !== remote.appProperties.rev
+    && folderOf(local).moved > recFolder(rec).moved) {
+    rec = await pushFolderOnly(local, rec, remote);
   }
 
   const localChanged = isLocalChanged(local, rec);
@@ -451,6 +485,20 @@ async function syncNote(mode, noteId, ctx) {
   if (mode === 'load') { await download(local, rec, remote, ctx); total.loaded++; } else total.newer++;
 }
 
+async function pushFolderOnly(local, rec, remote) {
+  const data = await readRemoteNote(remote);
+  const folder = folderOf(local);
+  if (folderOf(data).moved < folder.moved) {
+    // rev は変えるが、updated(中身の更新日時)は変えない。他の端末からは「フォルダを移しただけ」に見える
+    const meta = { appProperties: { ...remote.appProperties, rev: db.uid() } };
+    Object.assign(remote, await api.uploadFile(remote.id, meta, json({ ...data, folderId: folder.id, folderMoved: folder.moved })));
+  }
+  // 記録の rev は進めない(中身はまだ受け取っていないので)
+  rec = { ...rec, folder: folderOf(local).moved > folderOf(data).moved ? folder : folderOf(data) };
+  await db.putSyncRecord(rec);
+  return rec;
+}
+
 async function download(local, rec, remote, ctx) {
   const remoteNote = await readRemoteNote(remote);
   const got = await fetchNote(remoteNote, rec, ctx);
@@ -459,6 +507,55 @@ async function download(local, rec, remote, ctx) {
     rec: syncedRecord(ctx.account, got.note, got.pages, remote, remoteNote),
     expect: { id: got.note.id, updated: local ? local.updated : null },
   });
+}
+
+// ===== フォルダの一覧 =====
+// Drive: handnote/folders.json  { format: 'handnote-folders', version: 1, folders: [ { id, name, created, updated, deleted } ] }
+// フォルダごとに、更新日時(updated)の新しい方を採る。削除したフォルダも「削除した」印として残し、他の端末に伝える。
+
+const FOLDERS_FORMAT = 'handnote-folders';
+const sentKey = (account) => `handnote.foldersSent.${account}`;
+// 最後に Drive と合わせた時の一覧と比べるための文字
+const foldersSign = (list) => list.map((f) => `${f.id}:${f.updated}`).sort().join(',');
+
+async function foldersChanged(account) {
+  return foldersSign(await db.listFolders()) !== (localStorage.getItem(sentKey(account)) || '');
+}
+
+function mergeFolders(a, b) {
+  const map = new Map(a.map((f) => [f.id, f]));
+  for (const f of b) {
+    const mine = map.get(f.id);
+    if (!mine || f.updated > mine.updated) map.set(f.id, f);
+  }
+  return [...map.values()];
+}
+
+const validFolder = (f) => f && typeof f.id === 'string' && typeof f.name === 'string' && Number.isFinite(f.updated);
+
+async function syncFolders(mode, ctx) {
+  const { account } = ctx;
+  if (mode === 'auto' && !(await foldersChanged(account))) return;
+  const local = await db.listFolders();
+  const file = (await api.findFiles('folders'))[0] || null;
+  let remote = [];
+  if (file) {
+    const data = await api.readJson(file.id);
+    if (!data || data.format !== FOLDERS_FORMAT) throw new Error('フォルダの一覧が手書きノートのデータではありません');
+    if (data.version > 1) throw new Error('新しい版のアプリで保存されています。アプリを更新してください');
+    remote = (data.folders || []).filter(validFolder);
+  }
+  const merged = mergeFolders(local, remote);
+  const sign = foldersSign(merged);
+  if (sign !== foldersSign(local)) ctx.total.folders = true; // 一覧を作り直してもらう
+  if (sign !== foldersSign(local)) await db.putFolders(merged.filter((f) => !local.some((l) => l.id === f.id && l.updated === f.updated)));
+  if (!file || sign !== foldersSign(remote)) {
+    const body = { format: FOLDERS_FORMAT, version: 1, folders: merged.map(({ id, name, created, updated, deleted }) => ({ id, name, created, updated, ...(deleted ? { deleted: true } : {}) })) };
+    const meta = { name: 'folders.json', mimeType: 'application/json', appProperties: { handnote: 'folders' } };
+    if (!file) meta.parents = [await ctx.getRoot()];
+    await api.uploadFile(file ? file.id : null, meta, new Blob([JSON.stringify(body)], { type: 'application/json' }));
+  }
+  localStorage.setItem(sentKey(account), sign);
 }
 
 // ===== 外から呼ぶもの =====
@@ -487,6 +584,16 @@ async function sync(mode, onProgress, { onlyId = null, canReplace = () => true }
   const remotes = await listRemote();
   let root = null;
   const ctx = { account, remotes, total, canReplace, onBytes: () => {}, recs: await loadRecords(account), getRoot: () => (root = root || rootFolder(account)) };
+  // フォルダの一覧(1件だけ戻す時は触らない)。失敗してもノートの同期は続ける
+  if (!onlyId) {
+    try {
+      await syncFolders(mode, ctx);
+    } catch (err) {
+      if (err.fatal) { err.total = total; throw err; }
+      console.error(err);
+      total.errors.push(`フォルダの一覧: ${errorText(err)}`);
+    }
+  }
   const done = new Set();
   // 保存では、途中でできた競合コピーも続けて送る
   for (;;) {

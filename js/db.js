@@ -1,7 +1,11 @@
 // IndexedDB への保存・読み込み
 //
 // データ構造
-//   notes ストア: { id, type: 'blank'|'pdf', title, created, updated, pages: [ページIDの配列(並び順)], thumb: Blob|null }
+//   notes ストア: { id, type: 'blank'|'pdf', title, created, updated, pages: [ページIDの配列(並び順)], thumb: Blob|null,
+//                  folderId, folderMoved }
+//     folderId: 入っているフォルダ(無い・null・消えたフォルダ = 未分類)。folderMoved: フォルダを移した日時(無ければ 0)。
+//     フォルダを移しても updated(中身の更新日時)は変えない
+//   folders ストア: { id, name, created, updated, deleted }  deleted のものは「削除した」印(他の端末に伝えるため残す)
 //   pages ストア: { id, noteId, bg: 'blank'|'lined'|'grid', orient, updated, strokes: [ストローク] }
 //     updated はページの更新日時。v1 で作ったページには無いことがある(0 とみなす)
 //     PDF のノートでは加えて pdf: 元PDFのページ番号(1始まり。足した白紙には無い), size: { w, h, pt }
@@ -14,7 +18,7 @@
 import { errorText } from './errors.js';
 
 const DB_NAME = 'handnote';
-const DB_VERSION = 3; // 2: ノートの種類(type)と sync ストアを追加 / 3: files ストア(PDF 本体)を追加
+const DB_VERSION = 4; // 2: ノートの種類(type)と sync ストアを追加 / 3: files ストア(PDF 本体)を追加 / 4: folders ストア
 let dbPromise = null;
 let current = null; // 今使っている接続
 
@@ -28,6 +32,7 @@ function openDB() {
         if (!db.objectStoreNames.contains('pages')) db.createObjectStore('pages', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('sync')) db.createObjectStore('sync', { keyPath: 'key' });
         if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('folders')) db.createObjectStore('folders', { keyPath: 'id' });
         // v1 → v2: 既存のノートに種類を付ける。手書きデータ(pages)には触らない。
         // 途中で失敗した場合は更新全体が取り消され、元の状態に戻る
         if (ev.oldVersion === 1) {
@@ -146,9 +151,9 @@ export async function getPage(id) {
 }
 
 // ノートを新規作成(最初の1ページも作る)
-export async function createNote(title, { bg, orient } = {}) {
+export async function createNote(title, { bg, orient, folderId = null } = {}) {
   const now = Date.now();
-  const note = { id: uid(), type: 'blank', title, created: now, updated: now, pages: [], thumb: null };
+  const note = { id: uid(), type: 'blank', title, created: now, updated: now, pages: [], thumb: null, ...folderFields(folderId, folderId ? now : 0) };
   const page = newPage(note.id, bg, orient);
   note.pages.push(page.id);
   return withDB(async (db) => {
@@ -164,9 +169,15 @@ export async function createNote(title, { bg, orient } = {}) {
 export async function save({ note, pages = [] }) {
   return withDB(async (db) => {
     const tx = db.transaction(['notes', 'pages'], 'readwrite');
-    if (note) tx.objectStore('notes').put(note);
+    const finished = complete(tx);
+    if (note) {
+      // 開いている間に、一覧や同期でフォルダが移されていたら、そちらを残す
+      const old = await done(tx.objectStore('notes').get(note.id));
+      if (old && (old.folderMoved || 0) > (note.folderMoved || 0)) Object.assign(note, folderFields(old.folderId, old.folderMoved));
+      tx.objectStore('notes').put(note);
+    }
     for (const p of pages) tx.objectStore('pages').put(p);
-    await complete(tx);
+    await finished;
   });
 }
 
@@ -202,10 +213,10 @@ export async function deleteNote(note, rec = null) {
 
 // 取り込んだ PDF からノートを作る。本体・ノート・全ページをまとめて保存する(途中で失敗したら何も残らない)
 // sizes: [{ w, h, pt }](元PDFのページ順)
-export async function createPdfNote(title, file, sizes, thumb) {
+export async function createPdfNote(title, file, sizes, thumb, folderId = null) {
   const now = Date.now();
   const note = {
-    id: uid(), type: 'pdf', title, created: now, updated: now, pages: [], thumb,
+    id: uid(), type: 'pdf', title, created: now, updated: now, pages: [], thumb, ...folderFields(folderId, folderId ? now : 0),
     pdf: { file: uid(), name: file.name, size: file.size, pages: sizes.length },
   };
   const pages = sizes.map((size, i) => ({
@@ -313,6 +324,8 @@ export async function putNotes(items, { rec = null, expect = null, file = null }
     }
     for (const { note, pages } of items) {
       const old = await done(notes.get(note.id));
+      // フォルダは、中身とは別に「後から移した方」を残す(移動と書き込みが別の端末で起きても、両方を生かす)
+      if (old && (old.folderMoved || 0) > (note.folderMoved || 0)) Object.assign(note, folderFields(old.folderId, old.folderMoved));
       const keep = new Set(note.pages);
       if (old) for (const pid of old.pages) if (!keep.has(pid)) store.delete(pid);
       for (const p of pages) store.put(p);
@@ -345,5 +358,79 @@ export async function deletePage(note, pageId) {
     tx.objectStore('pages').delete(pageId);
     tx.objectStore('notes').put(note);
     await complete(tx);
+  });
+}
+
+// ===== フォルダ =====
+
+// ノートに付けるフォルダの項目。未分類で、移したことも無ければ何も付けない
+function folderFields(folderId, moved) {
+  return folderId || moved ? { folderId: folderId || null, folderMoved: moved } : {};
+}
+
+// 削除した印も含めて、すべてのフォルダ
+export async function listFolders() {
+  return withDB(async (db) => done(db.transaction('folders').objectStore('folders').getAll()));
+}
+
+export async function putFolders(list) {
+  return withDB(async (db) => {
+    const tx = db.transaction('folders', 'readwrite');
+    for (const f of list) tx.objectStore('folders').put(f);
+    await complete(tx);
+  });
+}
+
+/**
+ * ノートを別のフォルダへ移す(folderId が null なら未分類へ)。中身の更新日時は変えない。
+ * 戻り値: 移したノート
+ */
+export async function moveNotes(noteIds, folderId) {
+  const now = Date.now();
+  return withDB(async (db) => {
+    const tx = db.transaction('notes', 'readwrite');
+    const store = tx.objectStore('notes');
+    const finished = complete(tx);
+    const moved = [];
+    for (const id of noteIds) {
+      const n = await done(store.get(id));
+      if (!n || (n.folderId || null) === (folderId || null)) continue;
+      Object.assign(n, folderFields(folderId, now));
+      store.put(n);
+      moved.push(n);
+    }
+    await finished;
+    return moved;
+  });
+}
+
+// Drive 側のフォルダに合わせる(中身の更新日時は変えない)。この端末で後から移していたら何もしない
+export async function setNoteFolder(noteId, folder) {
+  return withDB(async (db) => {
+    const tx = db.transaction('notes', 'readwrite');
+    const store = tx.objectStore('notes');
+    const finished = complete(tx);
+    const n = await done(store.get(noteId));
+    if (n && (n.folderMoved || 0) < folder.moved) store.put(Object.assign(n, folderFields(folder.id, folder.moved)));
+    await finished;
+  });
+}
+
+// フォルダを削除する。中のノートは未分類に戻す(ノート自体は消さない)
+export async function deleteFolder(id) {
+  const now = Date.now();
+  return withDB(async (db) => {
+    const tx = db.transaction(['folders', 'notes'], 'readwrite');
+    const finished = complete(tx);
+    const folders = tx.objectStore('folders');
+    const f = await done(folders.get(id));
+    if (f) folders.put({ ...f, deleted: true, updated: now });
+    tx.objectStore('notes').openCursor().onsuccess = (e) => {
+      const cur = e.target.result;
+      if (!cur) return;
+      if (cur.value.folderId === id) cur.update(Object.assign(cur.value, folderFields(null, now)));
+      cur.continue();
+    };
+    await finished;
   });
 }

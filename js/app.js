@@ -49,6 +49,10 @@ const DEFAULT_SETTINGS = {
   scribble: true,   // こすって消す
   newOrient: 'portrait', // 新しいノートの最初のページの向き
   newBg: 'blank',        // 新しいノートの最初のページの背景
+  listFolder: 'all',     // 一覧で選んでいるフォルダ('all' = すべて / 'none' = 未分類 / フォルダID)
+  listSort: 'updated-desc', // 一覧の並び順(項目-向き)
+  listCols: 4,           // 一覧で1行に並べる数(2〜6)
+  folderPane: true,      // フォルダの列を出す
   driveAuto: true,  // Drive への自動保存(ログインしている時だけ働く)
 };
 const LS_SETTINGS = 'handnote.settings';
@@ -168,57 +172,378 @@ async function showThumb(el, n) {
   el.classList.remove('loading');
 }
 
+// 一覧の状態。検索と日付の絞り込みは端末に保存しない(アプリを開き直すと解除)
+const filter = { text: '', field: 'updated', from: '', to: '' };
+let listNotes = [];          // 端末のノート
+let listFolders = [];        // 削除していないフォルダ(作った順)
+const cards = new Map();     // ノートID → カードの要素
+
+const FIXED = { all: 'すべて', none: '未分類' };
+// ノートが入っているフォルダ。フォルダが無い・消えたフォルダなら 'none'(未分類)
+const folderKeyOf = (n) => (n.folderId && listFolders.some((f) => f.id === n.folderId) ? n.folderId : 'none');
+const folderName = (key) => FIXED[key] || (listFolders.find((f) => f.id === key) || {}).name || FIXED.none;
+// 新しく作る・取り込むノートは、今見ているフォルダに入れる
+const folderForNew = () => (listFolders.some((f) => f.id === settings.listFolder) ? settings.listFolder : null);
+
 async function showList() {
   $('editor-screen').hidden = true;
   $('list-screen').hidden = false;
   localStorage.removeItem(LS_LAST);
 
-  const notes = await db.listNotes();
+  const [notes, folders] = await Promise.all([db.listNotes(), db.listFolders()]);
+  listNotes = notes;
+  listFolders = folders.filter((f) => !f.deleted).sort((a, b) => a.created - b.created || (a.id < b.id ? -1 : 1));
+  if (!FIXED[settings.listFolder] && !listFolders.some((f) => f.id === settings.listFolder)) settings.listFolder = 'all';
   thumbObserver.disconnect();
   thumbUrls.forEach((u) => URL.revokeObjectURL(u));
   thumbUrls = [];
+  cards.clear();
+  for (const n of notes) cards.set(n.id, makeCard(n));
+  renderFolders();
+  renderNotes();
+}
+
+function makeCard(n) {
+  const card = document.createElement('div');
+  card.className = 'note-card';
+  card.dataset.id = n.id;
+
+  const thumb = document.createElement('div');
+  thumb.className = 'thumb';
+  if (n.thumb) lazyThumb(thumb, n);
+  thumb.addEventListener('click', () => openNote(n.id));
+
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  const name = document.createElement('div');
+  name.className = 'name';
+  name.textContent = n.title;
+  const info = document.createElement('div');
+  info.className = 'info';
+  info.textContent = `${n.type === 'pdf' ? 'PDF ・ ' : ''}${n.pages.length}ページ ・ ${formatDate(n.updated)}`;
+  meta.append(name, info);
+  meta.addEventListener('click', () => openNote(n.id));
+
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  const rename = document.createElement('button');
+  rename.innerHTML = '<span class="long">名前変更</span><span class="short">名前</span>';
+  rename.title = '名前変更';
+  rename.addEventListener('click', async () => {
+    const t = prompt('ノートの名前', n.title);
+    if (t && t.trim()) { n.title = t.trim(); n.updated = Date.now(); await db.save({ note: n }); auto.noteChanged(); showList(); }
+  });
+  const move = document.createElement('button');
+  move.textContent = '移動';
+  move.className = 'move-note';
+  move.addEventListener('click', () => openMove(n));
+  const del = document.createElement('button');
+  del.textContent = '削除';
+  del.className = 'del-note';
+  del.addEventListener('click', () => askDelete(n));
+  actions.append(rename, move, del);
+
+  card.append(thumb, meta, actions);
+  return card;
+}
+
+// 左のフォルダの列
+function renderFolders() {
+  const count = { all: listNotes.length, none: 0 };
+  for (const n of listNotes) { const k = folderKeyOf(n); count[k] = (count[k] || 0) + 1; }
+  const item = (key, name, folder = null) => {
+    const el = document.createElement('div');
+    el.className = 'folder-item' + (folder ? '' : ' fixed') + (settings.listFolder === key ? ' active' : '');
+    el.dataset.folder = key;
+    el.setAttribute('role', 'button');
+    const label = document.createElement('span');
+    label.className = 'fname';
+    label.textContent = name;
+    const num = document.createElement('span');
+    num.className = 'count';
+    num.textContent = count[key] || 0;
+    el.append(label, num);
+    if (folder) {
+      const more = document.createElement('button');
+      more.className = 'more';
+      more.textContent = '…';
+      more.title = 'フォルダの名前変更・削除';
+      more.addEventListener('click', (e) => { e.stopPropagation(); openFolderMenu(folder); });
+      el.append(more);
+    }
+    el.addEventListener('click', () => selectFolder(key));
+    return el;
+  };
+  const sep = document.createElement('div');
+  sep.className = 'folder-sep';
+  $('folder-list').replaceChildren(item('all', FIXED.all), item('none', FIXED.none), sep,
+    ...listFolders.map((f) => item(f.id, f.name, f)));
+  $('folder-pane').hidden = !settings.folderPane;
+  $('btn-folders').classList.toggle('active', settings.folderPane);
+}
+
+function selectFolder(key) {
+  settings.listFolder = key;
+  saveSettings();
+  renderFolders();
+  renderNotes();
+  $('note-grid').scrollTop = 0;
+}
+
+// 検索用に、全角・半角、大文字・小文字、カタカナ・ひらがなの違いをそろえる
+const normalize = (s) => s.normalize('NFKC').toLowerCase().replace(/[\u30a1-\u30f6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+
+// 選んでいるフォルダ・検索・日付・並び順で、カードを並べ直す
+function renderNotes() {
+  const key = settings.listFolder;
+  const words = normalize(filter.text).split(/\s+/).filter(Boolean);
+  const day = (v, next) => { const [y, m, d] = v.split('-').map(Number); return new Date(y, m - 1, d + (next ? 1 : 0)).getTime(); };
+  let from = filter.from ? day(filter.from) : -Infinity;
+  let to = filter.to ? day(filter.to, true) : Infinity; // その日の終わりまで
+  if (from >= to) [from, to] = [day(filter.to), day(filter.from, true)]; // 逆に入れた時は入れ替える
+  const shown = listNotes.filter((n) => {
+    if (key !== 'all' && folderKeyOf(n) !== key) return false;
+    const t = n[filter.field] || 0;
+    if (t < from || t >= to) return false;
+    const title = normalize(n.title || '');
+    return words.every((w) => title.includes(w));
+  });
+  const [field, dir] = settings.listSort.split('-');
+  const sign = dir === 'asc' ? 1 : -1;
+  const byTitle = new Intl.Collator('ja', { numeric: true }).compare;
+  shown.sort((a, b) => sign * (field === 'title' ? byTitle(a.title || '', b.title || '') : (a[field] || 0) - (b[field] || 0))
+    || (b.updated || 0) - (a.updated || 0));
+
   const grid = $('note-grid');
-  grid.textContent = '';
-  $('empty-msg').hidden = notes.length > 0;
+  grid.style.setProperty('--cols', settings.listCols);
+  grid.classList.toggle('dense', settings.listCols >= 5);
+  grid.replaceChildren(...shown.map((n) => cards.get(n.id)));
+  const filtered = !!(words.length || filter.from || filter.to);
+  const empty = $('empty-msg');
+  empty.hidden = shown.length > 0;
+  empty.textContent = !listNotes.length ? 'ノートがありません。「＋ 新規ノート」で作成してください。'
+    : filtered ? '条件に合うノートがありません。'
+      : 'このフォルダにはノートがありません。ノートを長押しして、ここへドラッグすると移せます。';
+  $('btn-clear-filter').hidden = !filtered;
+}
 
-  for (const n of notes) {
-    const card = document.createElement('div');
-    card.className = 'note-card';
+// 検索・絞り込み・並び替え・列数
+$('sort').value = settings.listSort;
+$('cols').value = String(settings.listCols);
+$('search').addEventListener('input', () => { filter.text = $('search').value; renderNotes(); });
+$('search').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('search').blur(); });
+$('date-field').addEventListener('change', () => { filter.field = $('date-field').value; renderNotes(); });
+for (const id of ['date-from', 'date-to']) {
+  const onDate = () => { filter.from = $('date-from').value; filter.to = $('date-to').value; renderNotes(); };
+  $(id).addEventListener('input', onDate);
+  $(id).addEventListener('change', onDate);
+}
+$('btn-clear-filter').addEventListener('click', () => {
+  filter.text = filter.from = filter.to = '';
+  $('search').value = $('date-from').value = $('date-to').value = '';
+  renderNotes();
+});
+$('sort').addEventListener('change', () => { settings.listSort = $('sort').value; saveSettings(); renderNotes(); });
+$('cols').addEventListener('change', () => {
+  settings.listCols = Math.min(6, Math.max(2, Number($('cols').value) || 4));
+  saveSettings();
+  renderNotes();
+});
+$('btn-folders').addEventListener('click', () => {
+  settings.folderPane = !settings.folderPane;
+  saveSettings();
+  renderFolders();
+});
 
-    const thumb = document.createElement('div');
-    thumb.className = 'thumb';
-    if (n.thumb) lazyThumb(thumb, n);
-    thumb.addEventListener('click', () => openNote(n.id));
+// ===== フォルダの作成・名前変更・削除 =====
+const FOLDER_NAME_MAX = 40;
+const folderDialog = $('folder-dialog');
+let menuFolder = null;
 
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-    const name = document.createElement('div');
-    name.className = 'name';
-    name.textContent = n.title;
-    const info = document.createElement('div');
-    info.className = 'info';
-    info.textContent = `${n.type === 'pdf' ? 'PDF ・ ' : ''}${n.pages.length}ページ ・ ${formatDate(n.updated)}`;
-    meta.append(name, info);
-    meta.addEventListener('click', () => openNote(n.id));
+function askFolderName(message, current = '') {
+  const t = prompt(message, current);
+  return t && t.trim() ? t.trim().slice(0, FOLDER_NAME_MAX) : null;
+}
 
-    const actions = document.createElement('div');
-    actions.className = 'actions';
-    const rename = document.createElement('button');
-    rename.textContent = '名前変更';
-    rename.addEventListener('click', async () => {
-      const t = prompt('ノートの名前', n.title);
-      if (t && t.trim()) { n.title = t.trim(); n.updated = Date.now(); await db.save({ note: n }); auto.noteChanged(); showList(); }
-    });
-    const del = document.createElement('button');
-    del.textContent = '削除';
-    del.className = 'del-note';
-    del.addEventListener('click', () => askDelete(n));
-    actions.append(rename, del);
+$('btn-new-folder').addEventListener('click', async () => {
+  const name = askFolderName('新しいフォルダの名前');
+  if (!name) return;
+  const now = Date.now();
+  await db.putFolders([{ id: db.uid(), name, created: now, updated: now }]);
+  auto.noteChanged();
+  await showList();
+  $('folder-list').lastElementChild.scrollIntoView({ block: 'nearest' });
+});
 
-    card.append(thumb, meta, actions);
-    grid.append(card);
+function openFolderMenu(f) {
+  menuFolder = f;
+  $('folder-dialog-title').textContent = `「${f.name}」`;
+  folderDialog.showModal();
+}
+$('folder-close').addEventListener('click', () => folderDialog.close());
+
+$('folder-rename').addEventListener('click', async () => {
+  const f = menuFolder;
+  const name = askFolderName('フォルダの名前', f.name);
+  if (!name || name === f.name) return;
+  folderDialog.close();
+  await db.putFolders([{ ...f, name, updated: Date.now() }]);
+  auto.noteChanged();
+  await showList();
+});
+
+$('folder-delete').addEventListener('click', async () => {
+  const f = menuFolder;
+  const n = listNotes.filter((x) => folderKeyOf(x) === f.id).length;
+  if (!confirm(`フォルダ「${f.name}」を削除しますか?` + (n ? `\n中のノート(${n}冊)は「未分類」に戻ります。ノートは消えません。` : ''))) return;
+  folderDialog.close();
+  await db.deleteFolder(f.id);
+  if (settings.listFolder === f.id) { settings.listFolder = 'none'; saveSettings(); }
+  auto.noteChanged();
+  await showList();
+  toast(`フォルダ「${f.name}」を削除しました`);
+});
+
+// ===== ノートを別のフォルダへ移す =====
+const moveDialog = $('move-dialog');
+
+function openMove(n) {
+  const here = folderKeyOf(n);
+  $('move-title').textContent = `「${n.title}」の移動先`;
+  const list = [['none', FIXED.none], ...listFolders.map((f) => [f.id, f.name])].map(([key, name]) => {
+    const b = document.createElement('button');
+    b.textContent = key === here ? `${name}(今ここ)` : name;
+    b.disabled = key === here;
+    b.addEventListener('click', () => { moveDialog.close(); moveNotesTo(n.id, key); });
+    return b;
+  });
+  if (!listFolders.length) {
+    const p = document.createElement('p');
+    p.className = 'menu-note';
+    p.textContent = 'フォルダがありません。左の「＋ フォルダ」で作れます。';
+    list.push(p);
+  }
+  $('move-list').replaceChildren(...list);
+  moveDialog.showModal();
+}
+$('move-close').addEventListener('click', () => moveDialog.close());
+
+async function moveNotesTo(id, key) {
+  const moved = await db.moveNotes([id], key === 'none' ? null : key);
+  if (!moved.length) return;
+  // カードの操作が古い内容を使わないよう、一覧のノートも書き換える
+  for (const m of moved) Object.assign(listNotes.find((x) => x.id === m.id) || {}, m);
+  renderFolders();
+  renderNotes();
+  auto.noteChanged();
+  toast(`「${moved[0].title}」を「${folderName(key)}」へ移しました`);
+}
+
+// ===== ノートのドラッグ(長押しで掴んで、左のフォルダへ落とす) =====
+// 指でも Apple Pencil でも、マウスでも動くよう Pointer Events で作る。
+// 長押しが決まる前に動かしたら、普通のスクロールとして扱う。
+const LONG_PRESS_MS = 400;
+const PRESS_SLOP = 8;          // 長押しの間に、これ以上動いたらやめる(CSS px)
+const GHOST_WIDTH = 110;       // 掴んだカードの影の、最大の幅
+const GHOST_GAP = 18;          // 影は指の右上に出す(落とす先のフォルダ名を隠さないように)
+let press = null;              // 長押しを待っている { id, card, x, y, pointerId, timer }
+let drag = null;               // 掴んでいる { id, card, ghost, pointerId, dx, dy, target, paneWasHidden }
+let swallowUntil = 0;          // 掴んで離した直後のタップ(ノートが開く)を無視する
+
+$('note-grid').addEventListener('pointerdown', (e) => {
+  if (press || drag || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  const card = e.target.closest('.note-card');
+  if (!card || e.target.closest('button')) return;
+  press = { id: card.dataset.id, card, x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+  press.timer = setTimeout(startDrag, LONG_PRESS_MS);
+});
+
+function cancelPress() {
+  if (!press) return;
+  clearTimeout(press.timer);
+  press = null;
+}
+
+function startDrag() {
+  const { id, card, x, y, pointerId } = press;
+  press = null;
+  if (!card.isConnected) return;
+  const r = card.getBoundingClientRect();
+  const ghost = card.cloneNode(true);
+  ghost.classList.add('drag-ghost');
+  ghost.querySelectorAll('.loading').forEach((el) => el.classList.remove('loading'));
+  ghost.style.width = r.width + 'px';
+  const scale = Math.min(1, GHOST_WIDTH / r.width);
+  const dx = -GHOST_GAP;
+  const dy = r.height * scale + GHOST_GAP; // 指の右上(下は手で隠れるので)
+  document.body.append(ghost);
+  card.classList.add('dragging');
+  drag = { id, card, ghost, pointerId, dx, dy, scale, target: null, paneWasHidden: !settings.folderPane };
+  if (drag.paneWasHidden) $('folder-pane').hidden = false; // 落とす先が見えるよう、掴んでいる間だけ出す
+  moveDrag(x, y);
+}
+
+function moveDrag(x, y) {
+  const { ghost, dx, dy, scale } = drag;
+  ghost.style.transform = `translate(${x - dx}px, ${y - dy}px) scale(${scale})`;
+  // 落とす先: 「すべて」と、今入っているフォルダは選べない
+  const n = listNotes.find((m) => m.id === drag.id);
+  const el = document.elementFromPoint(x, y);
+  const item = el && el.closest('.folder-item');
+  const key = item && item.dataset.folder;
+  const target = key && key !== 'all' && n && key !== folderKeyOf(n) ? key : null;
+  if (target !== drag.target) {
+    document.querySelectorAll('.folder-item.drop').forEach((x) => x.classList.remove('drop'));
+    if (target) item.classList.add('drop');
+    drag.target = target;
+  }
+  // フォルダが多くて隠れている時は、列の上端・下端に近づけるとスクロールする
+  const list = $('folder-list');
+  const lr = list.getBoundingClientRect();
+  if (x >= lr.left && x <= lr.right) {
+    if (y < lr.top + 40) list.scrollTop -= 10;
+    else if (y > lr.bottom - 40) list.scrollTop += 10;
   }
 }
+
+function endDrag(drop) {
+  const { id, card, ghost, target, paneWasHidden } = drag;
+  drag = null;
+  ghost.remove();
+  card.classList.remove('dragging');
+  document.querySelectorAll('.folder-item.drop').forEach((x) => x.classList.remove('drop'));
+  if (paneWasHidden) $('folder-pane').hidden = !settings.folderPane;
+  swallowUntil = Date.now() + 500;
+  if (drop && target) moveNotesTo(id, target);
+}
+
+window.addEventListener('pointermove', (e) => {
+  if (press && e.pointerId === press.pointerId) {
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > PRESS_SLOP) cancelPress();
+  } else if (drag && e.pointerId === drag.pointerId) {
+    moveDrag(e.clientX, e.clientY);
+  }
+});
+window.addEventListener('pointerup', (e) => {
+  if (press && e.pointerId === press.pointerId) cancelPress();
+  if (drag && e.pointerId === drag.pointerId) endDrag(true);
+});
+window.addEventListener('pointercancel', (e) => {
+  if (press && e.pointerId === press.pointerId) cancelPress();
+  if (drag && e.pointerId === drag.pointerId) endDrag(false);
+});
+document.addEventListener('visibilitychange', () => { cancelPress(); if (drag) endDrag(false); });
+// 掴んでいる間は、一覧をスクロールさせない(iPad: touchmove を止めると、指を動かしてもスクロールしない)
+document.addEventListener('touchmove', (e) => { if (drag) e.preventDefault(); }, { passive: false });
+// 掴んで離した時のタップで、ノートが開いたり、再接続が始まったりしないようにする(再接続の処理より先に登録する)
+window.addEventListener('click', (e) => {
+  if (Date.now() < swallowUntil && e.target.closest && e.target.closest('#list-screen')) {
+    swallowUntil = 0;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  }
+}, true);
+window.addEventListener('contextmenu', (e) => { if (drag || press) e.preventDefault(); });
 
 // ===== ノートの削除ダイアログ(一覧画面) =====
 const deleteDialog = $('delete-dialog');
@@ -315,7 +640,7 @@ function formatDate(t) {
 
 $('btn-new-note').addEventListener('click', async () => {
   const d = new Date();
-  const n = await db.createNote(`ノート ${d.getMonth() + 1}/${d.getDate()}`, { bg: settings.newBg, orient: settings.newOrient });
+  const n = await db.createNote(`ノート ${d.getMonth() + 1}/${d.getDate()}`, { bg: settings.newBg, orient: settings.newOrient, folderId: folderForNew() });
   auto.noteChanged();
   openNote(n.id);
 });
@@ -871,7 +1196,7 @@ async function importPdf(file) {
     $('pdf-cancel').disabled = true; // ここから先は途中で止められない
     const thumb = await canvasToBlob(info.thumb);
     const title = file.name.replace(/\.pdf$/i, '').trim() || 'PDF';
-    const n = await db.createPdfNote(title, file, info.pages, thumb);
+    const n = await db.createPdfNote(title, file, info.pages, thumb, folderForNew());
     cachePdfLib();
     pdfDialog.close();
     await openNote(n.id);
@@ -1051,7 +1376,7 @@ auto.initAutoSave({
     if (t.conflicts) toast('両方で変更されていたので、古い方を「競合コピー」として残しました', 5000);
     // 入れ替わった直後に開かれていた場合は、新しい内容で開き直す
     if (note && t.replaced.includes(note.id)) { dirty = false; await openNote(note.id, pageIndex); }
-    else if (!note && (t.conflicts || t.loaded)) await showList();
+    else if (!note && (t.conflicts || t.loaded || t.folders)) await showList();
     if (driveDialog.open && !driveBusy) await renderDriveData();
     await refreshDelete();
   },
@@ -1080,7 +1405,7 @@ $('btn-cloud').addEventListener('click', () => {
 //   - 書いている途中に割り込まないよう、キャンバス・道具パレット・元に戻す では行わない。
 //   - 確認画面・ファイル選択・共有を開くボタンも除く(同時に開くと、元の操作の方が止められることがある)。
 const RECONNECT_TAPS = [
-  '#btn-new-note', '#btn-list-settings', '.del-note', '#btn-drive', '#btn-sync', '.note-card .thumb', '.note-card .meta',
+  '#btn-new-note', '#btn-list-settings', '.del-note', '.move-note', '.folder-item', '#btn-new-folder', '#folder-close', '#move-close', '#btn-drive', '#btn-sync', '.note-card .thumb', '.note-card .meta',
   '#btn-back', '#btn-prev', '#btn-next', '#page-label', '#btn-export', '#btn-settings',
   '#btn-add-page', '#btn-add-page-before', '#settings-close', '#page-close', '#export-close', '#sync-close',
 ].join(',');
